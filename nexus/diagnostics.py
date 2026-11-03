@@ -1,0 +1,216 @@
+"""Knowledge-branch interventions with cached text states; no token deletion claims."""
+
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .config import DATASETS
+from .metrics import compute, probabilities
+from .train import restore_run, move, device_context
+from .util import write_json, write_jsonl, digest
+
+
+@torch.no_grad()
+def diagnose(root, prepared=None, limit=500, repeats=5):
+    model, collate, device, cfg, manifest, data, saved = restore_run(root, prepared)
+    if cfg.variant == "text":
+        raise ValueError("Knowledge diagnostics require a knowledge variant")
+    # Hash sampling is fixed by sample identity, independent of labels and method outputs.
+    rows = sorted(data["test"], key=lambda r: digest(r["id"]))[:limit]
+    multi = DATASETS[cfg.dataset]["multilabel"]
+    traces, curves, robust = [], [], []
+    for row in rows:
+        batch = move(collate([row]), device)
+        with device_context(device, cfg.precision):
+            state = model.encode(batch)
+        out = model(batch, state=state)
+        m = int(batch["present"].sum())
+        original = out["logits"][0]
+        contribution = out["contributions"][0]
+        if multi:
+            # One fixed predicted label per example for deletion curves; complete
+            # per-label contributions are still exported, including negative ones.
+            c = int(original.argmax())
+            alt = None
+            scores = contribution[:, c]
+        else:
+            top = original.topk(2).indices.tolist()
+            c, alt = top
+            scores = contribution[:, c] - contribution[:, alt]
+        reconstructed = out["text_logits"] + out["contributions"].sum(1)
+        no_kg = model(batch, keep=torch.zeros_like(batch["present"]), state=state)[
+            "logits"
+        ]
+        recs = []
+        for i, record in enumerate(row["records"][:m]):
+            recs.append(
+                dict(
+                    record,
+                    alpha=float(out["alpha"][0, i]),
+                    gate=float(out["gates"][0, i]),
+                    beta=float(out["beta"][0, i]),
+                    contribution=contribution[i].cpu().tolist(),
+                )
+            )
+        traces.append(
+            dict(
+                id=row["id"],
+                group=row["group"],
+                label=row["label"],
+                class_id=c,
+                alternative=alt,
+                logits=original.cpu().tolist(),
+                text_logits=out["text_logits"][0].cpu().tolist(),
+                eta=float(out["eta"][0]),
+                coverage=float(out["coverage"][0]),
+                records=recs,
+                reconstruction_error=float((out["logits"] - reconstructed).abs().max()),
+                empty_set_error=float((no_kg - out["text_logits"]).abs().max()),
+                bound_excess=float(
+                    (
+                        out["correction"].abs().max() - cfg.bound * out["eta"][0]
+                    ).clamp_min(0)
+                ),
+            )
+        )
+        orders = {
+            "support": torch.argsort(scores[:m], descending=True).tolist(),
+            "reverse": torch.argsort(scores[:m]).tolist(),
+        }
+        rng = np.random.default_rng(int(digest(row["id"])[:8], 16))
+        for rep in range(repeats):
+            orders[f"random{rep}"] = rng.permutation(m).tolist()
+
+        def contrast(z):
+            return z[c] if multi else z[c] - z[alt]
+
+        for name, order in orders.items():
+            for fraction in (0.0, 0.1, 0.25, 0.5, 0.75, 1.0):
+                n = math.ceil(fraction * m)
+                removed = order[:n]
+                keep = batch["present"].clone()
+                keep[0, removed] = False
+                fixed = original - contribution[removed].sum(0)
+                recomputed = model(batch, keep=keep, state=state)["logits"][0]
+                curves.append(
+                    dict(
+                        id=row["id"],
+                        order=name,
+                        fraction=fraction,
+                        removed=n,
+                        fixed_effect=float(contrast(original) - contrast(fixed)),
+                        recomputed_effect=float(
+                            contrast(original) - contrast(recomputed)
+                        ),
+                    )
+                )
+        for drop in (0.0, 0.25, 0.5, 0.75, 1.0):
+            for rep in range(repeats):
+                # Same example/resource/mask seed for every compared method.
+                rng = np.random.default_rng(int(digest([row["id"], drop, rep])[:8], 16))
+                keep = batch["present"].clone()
+                keep[0, :m] &= torch.tensor(rng.random(m) >= drop, device=device)
+                z = model(batch, keep=keep, state=state)["logits"][0].cpu().tolist()
+                robust.append(
+                    dict(
+                        id=row["id"],
+                        label=row["label"],
+                        drop=drop,
+                        repeat=rep,
+                        logits=z,
+                    )
+                )
+        # Replacement: permute external attribute vectors, hold text and availability
+        # together with their resource vectors, then recompute selection.
+        shuffled = {k: v.clone() for k, v in batch.items()}
+        if m > 1:
+            order = torch.arange(m - 1, -1, -1, device=device)
+            for field in ("attributes", "available"):
+                shuffled[field][0, :m] = batch[field][0, order]
+        z = model(shuffled, state=state)["logits"][0]
+        robust.append(
+            dict(
+                id=row["id"],
+                label=row["label"],
+                drop="attribute_reverse",
+                repeat=0,
+                logits=z.cpu().tolist(),
+            )
+        )
+    outdir = Path(root) / "diagnostics"
+    write_jsonl(outdir / "traces.jsonl", traces)
+    write_jsonl(outdir / "deletion_curves.jsonl", curves)
+    write_jsonl(outdir / "knowledge_robustness.jsonl", robust)
+    metrics = []
+    for drop in (0.0, 0.25, 0.5, 0.75, 1.0, "attribute_reverse"):
+        for rep in range(1 if isinstance(drop, str) else repeats):
+            selected = [r for r in robust if r["drop"] == drop and r["repeat"] == rep]
+            metrics.append(
+                dict(
+                    drop=drop,
+                    repeat=rep,
+                    metrics=compute(
+                        [r["label"] for r in selected],
+                        probabilities([r["logits"] for r in selected], multi),
+                        multi,
+                        saved["threshold"],
+                    ),
+                )
+            )
+    write_json(
+        outdir / "summary.json",
+        dict(
+            sample_count=len(rows),
+            mask_repeats=repeats,
+            interpretation="Knowledge pathway only; fixed and recomputed effects are distinct.",
+            source_test_sha256=manifest["files"]["test"],
+            robustness=metrics,
+            max_reconstruction_error=max(r["reconstruction_error"] for r in traces),
+            max_empty_set_error=max(r["empty_set_error"] for r in traces),
+        ),
+    )
+    return outdir
+
+
+def _sync(device):
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+
+
+@torch.no_grad()
+def benchmark(root, prepared=None, batches=(1, 32), repetitions=30, warmup=5):
+    model, collate, device, cfg, manifest, data, saved = restore_run(root, prepared)
+    result = []
+    for size in batches:
+        rows = (data["test"] * math.ceil(size / len(data["test"])))[:size]
+        batch = move(collate(rows), device)
+        times = []
+        for i in range(warmup + repetitions):
+            _sync(device)
+            start = time.perf_counter()
+            with device_context(device, cfg.precision):
+                model(batch)
+            _sync(device)
+            if i >= warmup:
+                times.append((time.perf_counter() - start) * 1000)
+        result.append(
+            dict(
+                batch=size,
+                median_ms=float(np.median(times)),
+                p95_ms=float(np.percentile(times, 95)),
+                scope="cached knowledge, device inputs; excludes tokenization and grounding",
+            )
+        )
+    write_json(
+        Path(root) / "complexity.json",
+        dict(
+            inference=result,
+            training=__import__("nexus.util", fromlist=["read_json"]).read_json(
+                Path(root) / "finished.json"
+            ),
+        ),
+    )
+    return result

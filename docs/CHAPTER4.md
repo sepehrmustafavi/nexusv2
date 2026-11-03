@@ -1,0 +1,35 @@
+# Mapping outputs to Chapter 4
+
+| Manuscript section | Artifact / procedure |
+|---|---|
+| 4.1 Hardware and Software Environment | environment.json, per-run protocol.json, 4.1_environment.csv |
+| 4.2 Datasets | prepared manifest.json, 4.2_datasets.csv; actual label/count audits |
+| 4.3 Evaluation Metrics | 4.3_metric_definitions.json; metrics.py and diagnostic definitions |
+| 4.4 Hyperparameter Optimization | selections/*.json, 4.4_hyperparameters.csv |
+| 4.5 Overall Performance | 4.5_overall.csv; primary NEXUS vs matched text comparison |
+| 4.6 Ablation Study | 4.6_ablation.csv; diagnostics/deletion_curves.jsonl and robustness outputs |
+| 4.7 Complexity Analysis | finished.json, complexity.json, end_to_end_latency.json, 4.7_*.csv |
+| 4.8 Baseline Comparison | 4.8_baselines.csv; Static fusion, Flexible-TADA, SenticVec |
+| 4.9 Discussions | traces, OOD/behavior results, grounding audit and 4.9_diagnostics.json |
+
+`report` consumes measured artifacts only. Empty tables explicitly report no
+measured artifacts. Single-seed groups receive no fabricated standard deviation;
+three-seed completeness is explicit. Do not paste pilot accuracy into final
+benchmark tables. SenticVec is a paper-based implementation evaluated under our
+splits/class inventories, not a directly comparable number copied from its paper.
+
+4.5 should explain the central predictive result. 4.8 should discuss alternatives
+and their costs, rather than repeat the same table. Statistical comparison files
+and Holm adjustment can accompany both sections. Do not average unrelated metric
+scales into one headline score.
+
+Diagnostics distinguish explainable branch accounting from empirical intervention
+behavior. Plot support/random/reverse deletion curves with the fixed class pair,
+show fixed and recomputed curves separately, and report examples without grounded
+records. The no-record behavior is a structural property, not a performance win.
+
+Report failure cases, coverage distributions and whether knowledge changes help
+or hurt. Human checks require actual annotations. Template outputs are drafts.
+Training-time costs and inference latencies have different scopes: cached device
+forward timing must not be labeled end-to-end. Startup/download time is excluded
+from warm timing and should be reported separately if relevant to the discussion.

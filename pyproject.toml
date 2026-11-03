@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "nexus-sa"
+version = "2.0.0"
+description = "Reproducible evaluation of contextual, bounded affective knowledge integration"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+[project.scripts]
+nexus = "nexus.cli:main"
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+[tool.setuptools.packages.find]
+include = ["nexus*"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]

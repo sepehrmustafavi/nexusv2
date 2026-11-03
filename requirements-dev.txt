@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8,<10
+marimo>=0.18,<0.26
+matplotlib>=3.9,<4
