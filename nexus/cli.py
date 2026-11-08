@@ -59,6 +59,8 @@ def main(argv=None):
     q = sub.add_parser("report")
     q.add_argument("--runs", default="runs")
     q.add_argument("--output", default="reports")
+    q.add_argument("--plan", default="configs/final.json")
+    q.add_argument("--selections", default="selections")
     q = sub.add_parser("compare")
     q.add_argument("--a", nargs="+", required=True)
     q.add_argument("--b", nargs="+", required=True)
@@ -95,6 +97,9 @@ def main(argv=None):
     q.add_argument("--run", required=True)
     q.add_argument("--output", default="reports/grounding_review.jsonl")
     q.add_argument("--limit", type=int, default=100)
+    q = sub.add_parser("audit-summary")
+    q.add_argument("--run", required=True)
+    q.add_argument("--input", required=True)
     args = p.parse_args(argv)
     cmd = args.command
     result = None
@@ -134,7 +139,7 @@ def main(argv=None):
             **{
                 k: v
                 for k, v in read_json(args.config).items()
-                if k not in ("group", "key")
+                if k not in ("group", "key", "selection")
             }
         )
         if cmd == "train":
@@ -156,12 +161,25 @@ def main(argv=None):
             )
     elif cmd in ("next", "status"):
         plan = read_json(args.plan)
-        if any("key" not in row for row in plan["runs"]):
+        if not plan.get("hyperparameters_selected") or any(
+            "key" not in row for row in plan["runs"]
+        ):
             raise ValueError("Resolve the plan with --selections first")
+        if cmd == "next":
+            from .util import source_hash
+
+            if plan.get("code_sha256") != source_hash():
+                raise ValueError("Frozen plan source differs from current code")
         rows = []
         chosen = None
         for row in plan["runs"]:
-            cfg = Run(**{k: v for k, v in row.items() if k not in ("group", "key")})
+            cfg = Run(
+                **{
+                    k: v
+                    for k, v in row.items()
+                    if k not in ("group", "key", "selection")
+                }
+            )
             root = Path(args.output) / cfg.key
             status = (
                 "finished"
@@ -173,10 +191,16 @@ def main(argv=None):
             rows.append(dict(key=cfg.key, status=status))
             if chosen is None and status != "finished":
                 chosen = cfg
+                chosen_row = row
         if cmd == "status":
             result = dict(runs=rows, external=plan["external"])
         elif chosen:
             from .train import train
+            from .experiment import validate_selection
+
+            validate_selection(
+                chosen_row, Path(args.prepared) / chosen.dataset / chosen.model
+            )
 
             result = str(
                 train(
@@ -233,6 +257,17 @@ def main(argv=None):
 
         result = str(diagnose(args.run, args.prepared, args.limit, args.repeats))
     elif cmd == "benchmark":
+        protocol = read_json(Path(args.run) / "protocol.json")
+        if protocol["config"]["model"] == "senticvec":
+            if args.resource:
+                raise ValueError(
+                    "SenticVec supports cached-feature timing only; omit --resource"
+                )
+            from .senticvec import benchmark_senticvec
+
+            result = dict(cached=benchmark_senticvec(args.run, args.repetitions))
+            print(json.dumps(result, indent=2))
+            return
         from .diagnostics import benchmark
 
         result = dict(
@@ -242,12 +277,12 @@ def main(argv=None):
             from .extra import benchmark_end_to_end
 
             result["end_to_end"] = benchmark_end_to_end(
-                args.run, args.resource, args.repetitions
+                args.run, args.resource, args.repetitions, args.prepared
             )
     elif cmd == "report":
         from .report import collect
 
-        result = collect(args.runs, args.output)
+        result = collect(args.runs, args.output, args.plan, args.selections)
     elif cmd == "compare":
         from .report import paired_compare
 
@@ -310,6 +345,10 @@ def main(argv=None):
 
         audit_sample(args.run, args.output, args.limit)
         result = {"output": args.output}
+    elif cmd == "audit-summary":
+        from .extra import summarize_audit
+
+        result = summarize_audit(args.run, args.input)
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 

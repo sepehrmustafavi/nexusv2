@@ -136,6 +136,12 @@ def environment():
         "scikit-learn",
         "accelerate",
         "spacy",
+        "scipy",
+        "tokenizers",
+        "sentencepiece",
+        "safetensors",
+        "psutil",
+        "huggingface-hub",
     ):
         try:
             packages[name] = importlib.metadata.version(name)

@@ -1,5 +1,32 @@
 # Validation record
 
+## Audit revision checks, 2026-11-08
+
+- `python -m pytest -q`: **56 passed** locally (CPU, 10.04 seconds).
+- Ruff `--select F` checks over `nexus`, `scripts`, and `tests`, Python compilation,
+  and `git diff --check` passed.
+- Eight architecture arms now include `context_free`. Tests perturb BOTH query
+  and local contextual states: relevance, gates and contributions remain unchanged
+  for this ablation, while full-NEXUS admission responds to context.
+- Training resume tests still reproduce uninterrupted tiny-model weights exactly,
+  record session counts, run test scoring, and exercise utility/bound diagnostics.
+- End-to-end latency executes the requested measured repetitions even on a tiny
+  test set; cached SenticVec latency is exercised separately.
+- Report tests exclude unselected HPO artifacts, export multilabel/per-label
+  metrics and end-to-end timing/OOD results, reject mixed seed configurations and
+  changed frozen source/data, and flag incomplete analyses.
+- Utility tests cover corrected/harmed multiclass and binary-label decisions,
+  sufficient margin preservation and deliberate bound violations. Deletion tests
+  average repeated orders within examples and exclude zero-record examples.
+- Human-audit tests reject unfilled annotations and altered sampling-frame text.
+- Default generated protocol: **102 in-house + 6 external = 108 final runs**;
+  optional DoRA: 114 in-house + 6 external = 120 final runs.
+
+Environment: Python 3.12, CPU PyTorch 2.9.0+cpu, Transformers 4.57.1,
+PEFT 0.17.1, Datasets 3.6.0, Accelerate 1.11.0. These are offline fixture tests;
+no actual GPU training campaign, CUDA memory-peak measurement, or benchmark
+superiority claim is established. See [audit mapping](docs/REPOSITORY_AUDIT.md).
+
 ## Local checks, 2026-11-03
 
 - `python -m pytest -q`: 46 tests passed.

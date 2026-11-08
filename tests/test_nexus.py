@@ -103,12 +103,12 @@ def row(
 
 def test_plan_counts_and_unique_keys():
     plan = evaluation_plan()
-    assert len(plan["runs"]) == 96 and len(plan["external"]) == 6
+    assert len(plan["runs"]) == 102 and len(plan["external"]) == 6
     keys = [
         Run(**{k: v for k, v in r.items() if k != "group"}).key for r in plan["runs"]
     ]
-    assert len(set(keys)) == 96
-    assert len(evaluation_plan(True)["runs"]) == 108
+    assert len(set(keys)) == 102
+    assert len(evaluation_plan(True)["runs"]) == 114
 
 
 def test_grounding_missingness_visibility_occurrences(assets):
@@ -314,7 +314,18 @@ def test_end_to_end_resume_matches_uninterrupted(tmp_path, assets):
 
     out = diagnose(resumed, limit=3, repeats=1)
     assert read_json(out / "summary.json")["max_empty_set_error"] == 0
+    detail = read_json(out / "summary.json")
+    assert detail["utility"]["bound_violation_count"] == 0
+    assert detail["deletion"]
+    assert read_json(resumed / "finished.json")["sessions"] == 2
+    assert read_json(uninterrupted / "finished.json")["sessions"] == 1
     assert len(benchmark(resumed, batches=(1,), repetitions=2, warmup=1)) == 1
+    from nexus.extra import benchmark_end_to_end
+
+    # More repetitions than test rows must still produce exactly the requested
+    # measured forwards after warmup, without empty/NaN timing summaries.
+    timing = benchmark_end_to_end(resumed, assets[1].path, repetitions=8, prepared=path)
+    assert timing["repetitions"] == 8 and timing["median_ms"] > 0
     from nexus.report import collect, paired_compare
 
     test_run(uninterrupted)
@@ -347,7 +358,7 @@ def test_behavior_template_offsets(tmp_path):
 
 
 def test_senticvec_model_and_resume(tmp_path):
-    from nexus.senticvec import run_senticvec, test_senticvec
+    from nexus.senticvec import run_senticvec, test_senticvec, benchmark_senticvec
 
     p = tmp_path / "sv"
     p.mkdir()
@@ -372,6 +383,9 @@ def test_senticvec_model_and_resume(tmp_path):
     assert not (root / "finished.json").exists()
     root = run_senticvec(p, tmp_path / "external")
     assert "macro_f1" in test_senticvec(root)
+    timing = benchmark_senticvec(root, repetitions=2, batches=(1,), warmup=1)
+    assert timing[0]["median_ms"] > 0 and timing[0]["device"] == "cpu"
+    assert read_json(root / "finished.json")["sessions"] == 2
 
 
 @pytest.mark.parametrize("task", ["imdb", "sst5", "tweet_eval", "goemotions"])
@@ -438,7 +452,16 @@ def test_raw_absa_adapters_and_grouped_split(tmp_path):
 
 @pytest.mark.parametrize(
     "variant",
-    ["text", "static", "nexus", "no_gate", "uniform", "unbounded", "no_dropout"],
+    [
+        "text",
+        "static",
+        "nexus",
+        "no_gate",
+        "uniform",
+        "unbounded",
+        "no_dropout",
+        "context_free",
+    ],
 )
 def test_all_architecture_arms(variant, assets):
     tok, kg = assets
@@ -468,6 +491,7 @@ def test_punctuation_does_not_form_phrase(assets):
 
 def test_plan_resolves_and_ablations_inherit(tmp_path):
     from nexus.experiment import resolved_plan, selection_key
+    from nexus.util import source_hash
 
     for row in evaluation_plan()["runs"]:
         if row["group"] == "ablation":
@@ -475,11 +499,25 @@ def test_plan_resolves_and_ablations_inherit(tmp_path):
         cfg = Run(**{k: v for k, v in row.items() if k != "group"})
         write_json(
             tmp_path / (selection_key(cfg) + ".json"),
-            dict(config=dict(cfg.dict(), lr=0.0002)),
+            dict(
+                config=dict(cfg.dict(), lr=0.0002),
+                data_sha256="fixture",
+                code_sha256=source_hash(),
+            ),
         )
     plan = resolved_plan(tmp_path)
-    assert len(plan["runs"]) == 96
+    assert len(plan["runs"]) == 102 and plan["hyperparameters_selected"]
     assert all(r["lr"] == 0.0002 and "key" in r for r in plan["runs"])
+    selected_file = tmp_path / (selection_key(Run("imdb", variant="text")) + ".json")
+    changed = read_json(selected_file)
+    changed["config"]["bound"] = 999
+    write_json(selected_file, changed)
+    with pytest.raises(ValueError, match="fixed settings"):
+        resolved_plan(tmp_path)
+    changed["code_sha256"] = "old-code"
+    write_json(selected_file, changed)
+    with pytest.raises(ValueError, match="source differs"):
+        resolved_plan(tmp_path)
 
 
 def test_amazon_deterministic_sampling_and_counts(tmp_path):
@@ -562,3 +600,237 @@ def test_tuning_reuses_finished_trial_without_test_scoring(
     selected = replace(cfg, lr=result["config"]["lr"])
     selected_path = training.train(selected, path, tmp_path / "hpo")
     assert str(selected_path) in [trial["path"] for trial in result["trials"]]
+
+
+@pytest.mark.parametrize("variant", ["context_free", "nexus"])
+def test_context_ablation_blocks_both_context_inputs(variant, assets):
+    tok, kg = assets
+    cfg = Run(
+        "mams", variant=variant, adaptation="frozen", query_dim=8, knowledge_dim=4
+    )
+    model = Nexus(tiny(), 3, 2, cfg).eval()
+    with torch.no_grad():
+        model.value.weight.fill_(0.7)
+    batch = Collate(0, 2)([row(tok, kg)])
+    h, q, text = model.encode(batch)
+    a = model(batch, state=(h, q, text))
+    b = model(batch, state=(h + 10, q - 10, text))
+    if variant == "context_free":
+        assert not hasattr(model, "rq") and not hasattr(model, "rs")
+        for key in ("alpha", "gates", "contributions", "logits"):
+            assert torch.equal(a[key], b[key])
+    else:
+        assert not torch.allclose(a["gates"], b["gates"])
+
+
+def test_measured_utility_and_margin_guarantee():
+    from nexus.analysis import utility_summary
+
+    traces = [
+        dict(
+            id="a",
+            label=1,
+            text_logits=[0.1, 0],
+            logits=[0, 0.1],
+            eta=0.1,
+            coverage=0.2,
+        ),
+        dict(
+            id="b",
+            label=0,
+            text_logits=[0.1, 0],
+            logits=[0, 0.1],
+            eta=0.1,
+            coverage=0.3,
+        ),
+        dict(id="c", label=0, text_logits=[3, 0], logits=[3, 0], eta=0, coverage=0),
+    ]
+    for trace in traces:
+        trace.update(reconstruction_error=0, empty_set_error=0)
+    result = utility_summary(traces, False, bound=2)
+    assert result["corrected"] == result["harmed"] == result["unchanged"] == 1
+    assert result["margin_condition_count"] == 1
+    assert (
+        result["bound_violation_count"] == result["margin_preservation_violations"] == 0
+    )
+    traces[2]["logits"] = [0, 3]
+    invalid = utility_summary(traces, False, bound=2)
+    assert (
+        invalid["bound_violation_count"]
+        == invalid["margin_preservation_violations"]
+        == 1
+    )
+
+
+def test_multilabel_utility_counts_binary_decisions():
+    from nexus.analysis import utility_summary
+
+    result = utility_summary(
+        [
+            dict(
+                label=[1, 0],
+                text_logits=[-1, -1],
+                logits=[1, 1],
+                eta=0.5,
+                coverage=0.2,
+                reconstruction_error=0,
+                empty_set_error=0,
+            )
+        ],
+        True,
+    )
+    assert result["total_decisions"] == 2
+    assert result["corrected"] == result["harmed"] == 1
+    assert result["examples_with_any_label_change"] == 1
+
+
+def test_deletion_averages_repeats_before_examples_and_excludes_empty():
+    from nexus.analysis import deletion_summary
+
+    curves = [
+        dict(id=i, order=o, fraction=0.5, fixed_effect=x, recomputed_effect=x)
+        for i, o, x in [
+            ("a", "random0", 0),
+            ("a", "random1", 2),
+            ("b", "random0", 3),
+            ("empty", "random0", 100),
+        ]
+    ]
+    result = deletion_summary(
+        curves,
+        [
+            dict(id="a", records=[1]),
+            dict(id="b", records=[1]),
+            dict(id="empty", records=[]),
+        ],
+    )
+    assert all(r["mean"] == 2 and r["examples"] == 2 for r in result)
+    assert all(r["sample_sd"] == pytest.approx(np.sqrt(2)) for r in result)
+
+
+def test_frozen_plan_rejects_changed_data_and_source(tmp_path):
+    from nexus.experiment import validate_selection
+    from nexus.util import source_hash
+
+    write_json(tmp_path / "manifest.json", {"fixture": 1})
+    row = dict(
+        selection=dict(
+            code_sha256=source_hash(), data_sha256=sha256(tmp_path / "manifest.json")
+        )
+    )
+    validate_selection(row, tmp_path)
+    write_json(tmp_path / "manifest.json", {"fixture": 2})
+    with pytest.raises(ValueError, match="data differ"):
+        validate_selection(row, tmp_path)
+    row["selection"]["code_sha256"] = "wrong"
+    with pytest.raises(ValueError, match="source differs"):
+        validate_selection(row, tmp_path)
+
+
+def test_report_selects_only_frozen_runs_and_exports_metrics(tmp_path):
+    import csv
+    from nexus.report import collect
+
+    cfg = Run("goemotions")
+    root = tmp_path / "runs"
+    plan = dict(
+        hyperparameters_selected=True,
+        external=[],
+        runs=[
+            dict(
+                cfg.dict(),
+                key=cfg.key,
+                selection=dict(
+                    data_sha256="data", code_sha256="code", selection_sha256="selection"
+                ),
+            )
+        ],
+    )
+    env = dict(python="fixture", gpu=[], cpu_count=1, packages={})
+    protocol = dict(
+        config=cfg.dict(),
+        fingerprint="fp",
+        environment=env,
+        manifest_sha256="data",
+        code_sha256="code",
+        prepared=str(tmp_path / "absent"),
+    )
+    run = root / cfg.key
+    write_json(run / "protocol.json", protocol)
+    write_json(run / "finished.json", dict(fingerprint="fp"))
+    write_json(
+        run / "test_metrics.json",
+        dict(
+            fingerprint="fp",
+            metrics=dict(
+                pr_auc_macro=0.75, subset_accuracy=0.2, per_label_f1=[0.4, 0.6]
+            ),
+        ),
+    )
+    write_json(run / "end_to_end_latency.json", dict(median_ms=3, scope="end to end"))
+    write_json(run / "ood_metrics.json", dict(metrics=dict(accuracy=0.5)))
+    # An unselected HPO candidate must not enter the final table.
+    write_json(root / "unselected" / "test_metrics.json", {"invalid": True})
+    out = tmp_path / "reports"
+    assert collect(root, out, plan)["evaluated_runs"] == 1
+    with (out / "4.5_overall.csv").open() as f:
+        result = list(csv.DictReader(f))[0]
+    assert float(result["pr_auc_macro_mean"]) == 0.75
+    assert float(result["subset_accuracy_mean"]) == 0.2
+    assert len(read_json(out / "4.9_ood.json")) == 1
+    assert "end to end" in (out / "4.7_latency.csv").read_text()
+    assert "label_id" in (out / "4.3_per_label_f1.csv").read_text()
+    assert not read_json(out / "inventory.json")["report_complete"]
+    protocol["code_sha256"] = "different"
+    write_json(run / "protocol.json", protocol)
+    with pytest.raises(ValueError, match="data/code differ"):
+        collect(root, out, plan)
+
+
+def test_report_rejects_mixed_seed_protocols(tmp_path):
+    from nexus.report import collect
+
+    for seed, bound in [(11, 2), (29, 3)]:
+        cfg = Run("mams", seed=seed, bound=bound)
+        p = tmp_path / cfg.key
+        write_json(
+            p / "protocol.json",
+            dict(
+                config=cfg.dict(),
+                environment=dict(python="fixture", gpu=[], cpu_count=1, packages={}),
+                prepared="absent",
+            ),
+        )
+        write_json(p / "finished.json", {})
+        write_json(p / "test_metrics.json", dict(metrics=dict(macro_f1=0.5)))
+    with pytest.raises(ValueError, match="Mixed"):
+        collect(tmp_path, tmp_path / "reports")
+
+
+def test_human_audit_requires_real_frozen_annotations(tmp_path, assets):
+    from nexus.extra import audit_sample, summarize_audit
+
+    prepared = make_prepared(tmp_path, assets)
+    root = tmp_path / "run"
+    write_json(root / "protocol.json", dict(prepared=str(prepared)))
+    sample = tmp_path / "review.jsonl"
+    audit_sample(root, sample, limit=3)
+    with pytest.raises(ValueError, match="Actual annotator"):
+        summarize_audit(root, sample)
+    rows = read_jsonl(sample)
+    for r in rows:
+        r.update(
+            annotator="fixture-reviewer",
+            grounding_correct=True,
+            contextually_relevant=False,
+        )
+    write_jsonl(sample, rows)
+    result = summarize_audit(root, sample)
+    assert (
+        result["grounding_correct_rate"] == 1
+        and result["contextually_relevant_rate"] == 0
+    )
+    rows[0]["text"] = "tampered"
+    write_jsonl(sample, rows)
+    with pytest.raises(ValueError, match="frozen grounding sample"):
+        summarize_audit(root, sample)

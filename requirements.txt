@@ -12,3 +12,4 @@ scikit-learn>=1.5,<1.8
 scipy>=1.13,<2
 PyYAML>=6,<7
 tqdm>=4.66,<5
+psutil>=5.9,<8

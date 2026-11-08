@@ -224,9 +224,20 @@ def run_senticvec(prepared, output="runs", seed=11, max_updates=None, mirror=Non
         )
     seed_all(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
     model = SenticVecMLP(DATASETS[task]["classes"]).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-    state = dict(epoch=0, next_batch=0, step=0, best=-1, bad=0, elapsed=0.0)
+    state = dict(
+        epoch=0,
+        next_batch=0,
+        step=0,
+        best=-1,
+        bad=0,
+        elapsed=0.0,
+        peak_vram_bytes=0 if device.type == "cuda" else None,
+        sessions=0,
+    )
     if (root / "last.pt").exists():
         ck = torch.load(root / "last.pt", map_location="cpu", weights_only=False)
         if ck["fingerprint"] != fingerprint:
@@ -235,12 +246,17 @@ def run_senticvec(prepared, output="runs", seed=11, max_updates=None, mirror=Non
         optimizer.load_state_dict(ck["optimizer"])
         state = ck["state"]
         restore_rng(ck["rng"])
+    state["sessions"] = state.get("sessions", 0) + 1
     start = time.perf_counter()
     base = state["elapsed"]
     initial = state["step"]
 
     def checkpoint():
         state["elapsed"] = base + time.perf_counter() - start
+        if device.type == "cuda":
+            state["peak_vram_bytes"] = max(
+                state.get("peak_vram_bytes") or 0, torch.cuda.max_memory_allocated()
+            )
         save_torch(
             root / "last.pt",
             dict(
@@ -310,13 +326,16 @@ def run_senticvec(prepared, output="runs", seed=11, max_updates=None, mirror=Non
             total_parameters=sum(p.numel() for p in model.parameters()),
             best_validation=state["best"],
             checkpoint_bytes=(root / "best.pt").stat().st_size,
+            peak_vram_bytes=state.get("peak_vram_bytes"),
+            sessions=state["sessions"],
+            timing_scope="Cumulative training/validation/checkpoint loop; excludes model loading and session downtime",
             fingerprint=fingerprint,
         ),
     )
     return root
 
 
-def test_senticvec(root):
+def restore_senticvec(root):
     from .config import DATASETS
 
     root = Path(root)
@@ -333,13 +352,19 @@ def test_senticvec(root):
     rows = read_jsonl(path / "test.jsonl")
     task = protocol["config"]["dataset"]
     model = SenticVecMLP(DATASETS[task]["classes"])
-    device = torch.device("cpu")
     ck = torch.load(root / "best.pt", map_location="cpu", weights_only=False)
     if ck["fingerprint"] != protocol["fingerprint"]:
         raise ValueError("SenticVec checkpoint protocol mismatch")
     if source_hash() != protocol["code_sha256"]:
         raise ValueError("Restore the original training code before scoring")
     model.load_state_dict(ck["model"])
+    return model, rows, task, protocol
+
+
+def test_senticvec(root):
+    root = Path(root)
+    model, rows, task, protocol = restore_senticvec(root)
+    device = torch.device("cpu")
     z = predict(model, rows, device)
     p = probabilities(z)
     metrics = compute([r["label"] for r in rows], p, tweet=task == "tweet_eval")
@@ -362,3 +387,41 @@ def test_senticvec(root):
         ],
     )
     return metrics
+
+
+@torch.no_grad()
+def benchmark_senticvec(root, repetitions=30, batches=(1, 32), warmup=5):
+    """Forward-only baseline timing; POS tagging/resource lookup are excluded."""
+    from .diagnostics import _sync
+
+    if repetitions < 1 or warmup < 0 or not batches or min(batches) < 1:
+        raise ValueError(
+            "Positive batch sizes/repetitions and nonnegative warmup required"
+        )
+    model, rows, task, protocol = restore_senticvec(root)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.to(device).eval()
+    results = []
+    for size in batches:
+        tags, x, _ = collate((rows * math.ceil(size / len(rows)))[:size])
+        tags, x = tags.to(device), x.to(device)
+        times = []
+        for i in range(warmup + repetitions):
+            _sync(device)
+            start = time.perf_counter()
+            model(tags, x)
+            _sync(device)
+            if i >= warmup:
+                times.append((time.perf_counter() - start) * 1000)
+        results.append(
+            dict(
+                batch=size,
+                device=str(device),
+                precision="fp32",
+                median_ms=float(np.median(times)),
+                p95_ms=float(np.percentile(times, 95)),
+                scope="Cached POS/lexicon features on device; excludes preprocessing",
+            )
+        )
+    write_json(Path(root) / "complexity.json", dict(inference=results))
+    return results

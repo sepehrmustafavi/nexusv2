@@ -163,6 +163,8 @@ def train(config, prepared, output="runs", max_updates=None, mirror=None):
         threshold=0.5,
         history=[],
         elapsed=0.0,
+        peak_vram_bytes=0 if device.type == "cuda" else None,
+        sessions=0,
     )
     if (root / "last.pt").exists():
         saved = torch.load(root / "last.pt", map_location="cpu", weights_only=False)
@@ -173,11 +175,16 @@ def train(config, prepared, output="runs", max_updates=None, mirror=None):
         scheduler.load_state_dict(saved["scheduler"])
         state = saved["state"]
         restore_rng(saved["rng"])
+    state["sessions"] = state.get("sessions", 0) + 1
     start = time.perf_counter()
     initial_step = state["step"]
     base_elapsed = state["elapsed"]
 
     def checkpoint():
+        if device.type == "cuda":
+            state["peak_vram_bytes"] = max(
+                state.get("peak_vram_bytes") or 0, torch.cuda.max_memory_allocated()
+            )
         state["elapsed"] = base_elapsed + time.perf_counter() - start
         save_torch(
             root / "last.pt",
@@ -284,9 +291,9 @@ def train(config, prepared, output="runs", max_updates=None, mirror=None):
             p.numel() for p in model.parameters() if p.requires_grad
         ),
         total_parameters=sum(p.numel() for p in model.parameters()),
-        peak_vram_bytes=torch.cuda.max_memory_allocated()
-        if device.type == "cuda"
-        else None,
+        peak_vram_bytes=state.get("peak_vram_bytes"),
+        sessions=state["sessions"],
+        timing_scope="Cumulative training-loop, validation and checkpoint time; excludes model loading and session downtime",
         checkpoint_bytes=(root / "best.pt").stat().st_size,
         fingerprint=fingerprint,
     )

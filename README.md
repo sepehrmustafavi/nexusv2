@@ -1,6 +1,7 @@
 # NEXUS v2 — reproducible sentiment-analysis evaluation
 
-**NEXUS: Neuro-symbolic EXplainable Understanding of Sentiment.**
+**Context-gated knowledge integration for sentiment analysis.** NEXUS is retained
+as the project identifier. The revised model does not claim symbolic reasoning.
 
 This repository implements the revised methodology and the agreed lean evaluation.
 It trains separate classifiers per task; it does not claim one set of weights
@@ -15,7 +16,7 @@ branch, not the complete reasoning of the language encoder.
 - Independent text logits plus bounded, context-selected knowledge contributions.
 - LoRA as the reference adaptation policy; paired Flexible-TADA comparisons;
   optional DoRA. Full fine-tuning is supported but excluded from the lean plan.
-- Static-fusion baseline, four training ablations, paper-based SenticVec MLP.
+- Static-fusion baseline, five training ablations, paper-based SenticVec MLP.
 - Separate validation tuning and final test scoring; three seeds: **11, 29, 47**.
 - Exact optimizer-boundary resume, prediction traces, recomputed interventions,
   knowledge corruption/dropout, Amazon transfer, behavioral sets, paired statistics,
@@ -36,6 +37,8 @@ GPU-enabled installation supplied by the notebook service. Check GPU availabilit
 git clone https://github.com/sepehrmustafavi/nexusv2.git
 cd nexusv2
 python -m pip install -e .
+python -m pip install -r requirements-senticvec.txt
+python -m spacy download en_core_web_sm
 python -m pip install pytest
 python -m nexus environment --output reports/environment.json
 python -m pytest -q
@@ -46,6 +49,8 @@ package versions, container CPU/RAM limits when exposed, and git commit.
 Host-visible CPU/RAM totals are distinguished from container allocations. Do not describe another machine's resources as
 the resources allocated to the notebook. Freeze the complete observed environment
 with `python -m pip freeze > environment-lock.txt` after installation.
+Install SenticVec/spaCy dependencies before HPO, even if that baseline runs later;
+package versions are part of each run fingerprint and must remain stable.
 
 ## Required external inputs
 
@@ -77,7 +82,7 @@ All source and prepared files receive SHA256 fingerprints. Missing attributes
 remain distinct from real zeros. No prediction labels enter grounding.
 See [data and resources](docs/DATA.md) for label maps and input schemas.
 
-## Start with the four pilot runs
+## Prepare the data
 
 Prepare the two representative tasks once for the main encoder:
 
@@ -91,26 +96,15 @@ python -m nexus prepare --dataset goemotions --model deberta \
 MAMS is fetched from a pinned author-repository commit. HF dataset/model revisions
 are resolved once and saved; subsequent preparation reuses and verifies the cache.
 
-Advance a pilot by a bounded number of optimizer updates:
-
-```bash
-python -m nexus train --config configs/pilot_mams_text.json \
-  --prepared data/prepared/mams/deberta --output runs/pilot --max-updates 200
-python -m nexus train --config configs/pilot_mams_nexus.json \
-  --prepared data/prepared/mams/deberta --output runs/pilot --max-updates 200
-```
-
-Repeat the **same command** to continue. Use the corresponding GoEmotions configs
-for the other two pilots. Omitting `--max-updates` trains to early stopping.
-The BF16 setting is applied on a compatible CUDA device; CPU tests use FP32.
-A final partial accumulation is weighted by its actual number of examples.
-
-Pilot output is separate from final output. **Profile real throughput before
-estimating total GPU hours.** No guarantee of daily free compute is assumed.
+Continue directly to validation tuning below; a pilot is not required. Repeat a
+bounded training/tuning command to resume it. Omitting `--max-updates` trains to
+early stopping. BF16 requires compatible CUDA; CPU tests use FP32. A final partial
+accumulation is weighted by its actual number of examples. Runtime estimates
+must use measurements from the actual campaign; no daily free quota is assumed.
 
 ## Final evaluation: tune, freeze, train, test
 
-The lean plan contains **96 NEXUS-family training runs + 6 SenticVec runs = 102**:
+The lean plan contains **102 in-house training runs + 6 SenticVec runs = 108**:
 
 | Block | Training runs |
 |---|---:|
@@ -118,13 +112,14 @@ The lean plan contains **96 NEXUS-family training runs + 6 SenticVec runs = 102*
 | RoBERTa: 3 tasks × text/NEXUS × 3 seeds | 18 |
 | DeBERTa Flexible-TADA: 2 tasks × text/NEXUS × 3 seeds | 12 |
 | Static fusion: 2 tasks × 3 seeds | 6 |
-| Four ablations: 2 tasks × 3 seeds | 24 |
+| Five ablations: 2 tasks × 3 seeds | 30 |
 | SenticVec paper MLP: 2 tasks × 3 seeds | 6 |
 
 Tuning adds runs. Selected seed-11 trials are reused, not retrained unnecessarily.
 The default search has **24 cells × 2 learning rates = 48 trials**; 24 selected
-trials are already in the final matrix. Thus the default total is **126 distinct
-training jobs**, excluding pilots. Epoch counts and job duration vary.
+trials are already in the final matrix. Thus the default total is **132 distinct
+training jobs**, with no pilot stage. Optional DoRA adds 16 distinct jobs (12 final,
+4 unselected tuning trials). Epoch counts and job duration vary.
 
 1. Prepare all required task/backbone combinations (same `prepare` command).
 2. Generate HPO configurations:
@@ -171,7 +166,7 @@ runs (the helper defaults to one evaluation per invocation):
 
 ```bash
 python scripts/evaluate_selected.py --plan configs/final.json --runs runs --limit 1
-python -m nexus report --runs runs --output reports
+python -m nexus report --plan configs/final.json --runs runs --output reports
 ```
 
 For one known run:
@@ -180,8 +175,11 @@ For one known run:
 python -m nexus test --run runs/EXACT_RUN_DIRECTORY
 ```
 
-Do **not** recursively score every HPO candidate. The report rejects duplicate
-seed results in a method group and flags incomplete three-seed groups.
+Do **not** recursively score every HPO candidate. The report reads only the frozen
+plan, rejects config/data/code mismatches, mixed seed protocols and duplicate
+seeds, and flags incomplete groups and missing analyses in `inventory.json`.
+The frozen plan binds HPO source/data fingerprints. Code changes require a new
+campaign; existing checkpoints are not silently migrated across implementations.
 
 ## SenticVec external baseline
 
@@ -227,11 +225,34 @@ retain all label contributions; deletion curves use one explicitly identified
 predicted label per example. Empty knowledge recovers the **same trained model's
 text logits**, not a separately trained text baseline.
 
+Summaries include corrected/harmed decisions relative to that internal text head,
+coverage/admitted-mass strata, observed bound excess and multiclass sufficient
+margin-condition checks. Multilabel utility counts binary label decisions.
+Deletion summaries exclude zero-record examples and average repeated random
+orders within each example before computing the across-example sample SD.
+These summaries describe the diagnostic sample, not necessarily the full test set.
+
 Random deletion masks are shared by sample ID across methods. Attribute reversal
 is a deterministic corruption stress test. These are not token-deletion tests.
 Timing separates cached device-forward latency from warm-process, uncached
 preprocessing + transfer + forward latency. Model/resource startup is excluded and
 labeled. No energy claims are made without an actual measurement source.
+Benchmark both matched text and knowledge runs on the same device. SenticVec
+supports `benchmark --run ...` without `--resource` for cached-feature timing only;
+its POS-tagging/lexicon preprocessing cost is not an end-to-end measurement.
+Training peak allocated VRAM is the maximum across resumed sessions; cumulative
+training-loop time excludes model loading and session downtime.
+
+After annotating every sampled example with real boolean judgments and an
+annotator identifier, aggregate the review (unfilled templates are rejected):
+
+```bash
+python -m nexus audit-summary --run runs/EXACT_NEXUS_RUN \
+  --input reports/grounding_review.jsonl
+```
+
+The review unit is the complete grounded record set for one example; this is not
+per-concept accuracy or an inter-annotator agreement estimate.
 
 ## Transfer and behavioral tests (no additional model training)
 
@@ -287,7 +308,7 @@ a second directory on the same ephemeral disk is not durable storage.
 ## Repository layout
 
 - `nexus/`: current methodology, data, training, diagnostics and reporting.
-- `configs/`: four pilot configs and the 102-run protocol template.
+- `configs/`: the 108-run protocol template and optional legacy pilot configs.
 - `scripts/`: HPO config generation, selected evaluation, resource download.
 - `tests/`: offline mathematical, adaptation and resume/integration checks.
 - `docs/`: protocol, dataset schemas, reproduction and Chapter 4 mapping.

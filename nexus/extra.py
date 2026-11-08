@@ -257,19 +257,71 @@ def audit_sample(root, output, limit=100):
     )
 
 
+def summarize_audit(root, input_file):
+    """Summarize real, complete example-level annotations of the frozen sample."""
+    import tempfile
+
+    annotations = read_jsonl(input_file)
+    if not annotations:
+        raise ValueError("No grounding annotations supplied")
+    # Reconstruct the sampling frame and validate text/records, not just IDs.
+    with tempfile.TemporaryDirectory() as temporary:
+        expected_file = Path(temporary) / "sample.jsonl"
+        audit_sample(root, expected_file, len(annotations))
+        expected = {r["id"]: r for r in read_jsonl(expected_file)}
+    if len(annotations) != len(expected) or len({r["id"] for r in annotations}) != len(
+        annotations
+    ):
+        raise ValueError("Audit must contain the complete unique sampled examples")
+    for row in annotations:
+        reference = expected.get(row["id"])
+        if reference is None or any(
+            row.get(k) != reference[k] for k in ("text", "target", "records")
+        ):
+            raise ValueError("Audit does not match the frozen grounding sample")
+        if not row.get("annotator") or any(
+            type(row.get(k)) is not bool
+            for k in ("grounding_correct", "contextually_relevant")
+        ):
+            raise ValueError(
+                "Actual annotator and boolean judgments are required for every example"
+            )
+    result = dict(
+        sample_count=len(annotations),
+        annotation_sha256=sha256(input_file),
+        annotators=sorted({r["annotator"] for r in annotations}),
+        unit="Example-level judgment of its complete grounded record set",
+        grounding_correct_rate=float(
+            np.mean([r["grounding_correct"] for r in annotations])
+        ),
+        contextually_relevant_rate=float(
+            np.mean([r["contextually_relevant"] for r in annotations])
+        ),
+        interpretation="Descriptive human review; no inter-annotator agreement estimate",
+    )
+    write_json(Path(root) / "grounding_audit.json", result)
+    return result
+
+
 @torch.no_grad()
-def benchmark_end_to_end(root, resource, repetitions=30):
+def benchmark_end_to_end(root, resource, repetitions=30, prepared=None):
     from transformers import AutoTokenizer
     from .diagnostics import _sync
 
-    model, collate, device, cfg, manifest, data, saved = restore_run(root)
+    if repetitions < 1:
+        raise ValueError("Positive repetitions required")
+    model, collate, device, cfg, manifest, data, saved = restore_run(root, prepared)
     kg = Knowledge(resource)
     if kg.sha != manifest["knowledge_sha256"]:
         raise ValueError("Resource mismatch")
     tokenizer = AutoTokenizer.from_pretrained(
-        Path(read_json(Path(root) / "protocol.json")["prepared"]) / "tokenizer"
+        Path(prepared or read_json(Path(root) / "protocol.json")["prepared"])
+        / "tokenizer"
     )
-    items = sorted(data["test"], key=lambda r: digest(r["id"]))[: repetitions + 5]
+    ordered = sorted(data["test"], key=lambda r: digest(r["id"]))
+    if not ordered:
+        raise ValueError("Nonempty test split required for timing")
+    items = [ordered[i % len(ordered)] for i in range(repetitions + 5)]
     times = []
     grounding = []
     for i, row in enumerate(items):
@@ -292,6 +344,8 @@ def benchmark_end_to_end(root, resource, repetitions=30):
             grounding.append(1000 * elapsed)
     result = dict(
         batch=1,
+        device=str(device),
+        precision=cfg.precision if device.type == "cuda" else "fp32",
         repetitions=len(times),
         median_ms=float(np.median(times)),
         p95_ms=float(np.percentile(times, 95)),

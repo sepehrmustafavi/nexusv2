@@ -67,10 +67,12 @@ The selected checkpoint/threshold is frozen before test evaluation. Ablations
 inherit full-NEXUS selected rates; they are controlled removals, not separately
 tuned competitors. Static fusion receives its own equal-budget search.
 
-96 in-house final runs + 6 external final runs = 102. Since selected seed-11
+102 in-house final runs + 6 external final runs = 108. Since selected seed-11
 trials are already final runs, HPO adds 24 distinct unselected jobs, yielding
-126 total training jobs, excluding pilot profiling. `--dora` adds 12 final jobs
-and four HPO cells. Model count and epochs are not GPU-hour predictions.
+132 total training jobs, with no pilot stage. `--dora` adds 12 final jobs
+and four HPO cells (eight trials, four reused), or 16 additional distinct jobs.
+Model count and epochs are not GPU-hour predictions. This is a restricted
+learning-rate search, not joint optimization of rank, bound and dropout.
 
 ## Main comparisons
 
@@ -80,9 +82,14 @@ its output map is unrestricted. This baseline is defined here, not attributed to
 a published method. SenticVec is a separate resource/model and not a
 parameter-matched control. Do not attribute its differences solely to fusion.
 
-The four core training ablations are `no_gate`, `uniform`, `unbounded`, and
-`no_dropout`. The latter disables knowledge dropout only, not adapter/backbone
-dropout. A strict capacity-matched extra head and shuffled-resource retraining
+The five core training ablations are `no_gate`, `uniform`, `unbounded`,
+`no_dropout`, and `context_free`. `no_dropout` disables knowledge dropout only,
+not adapter/backbone dropout. `context_free` removes query/local-state inputs
+from BOTH relevance and admission, retaining the bounded value map, availability
+masks, metadata and knowledge dropout. Its correction depends on the grounded
+record set but not contextual hidden states. It is not identical to static fusion,
+which also removes learned selection and boundedness. `no_gate` retains contextual
+relevance; `uniform` retains contextual admission. A strict capacity-matched extra head and shuffled-resource retraining
 are not part of the agreed reduced matrix; test-time attribute corruption does
 not stand in for retraining on corrupted resources.
 
@@ -114,6 +121,12 @@ Code, package versions, manifest and config hashes must match for resume.
 A changed method requires a new output directory. CPU tests verify exact equality
 of uninterrupted/resumed tiny-model weights. GPU kernels can be nondeterministic;
 `warn_only` deterministic mode does not guarantee bitwise equality on every GPU.
+Freezing a plan rejects HPO records from changed source or fixed settings.
+Final training/scoring checks selected source/data hashes; reporting filters by
+the frozen plan and validates artifact fingerprints and within-group identity.
+Training peak allocated VRAM is persisted as the maximum across sessions. Time
+is cumulative training/validation/checkpoint-loop time, excluding model reload
+and downtime. Peak allocated memory is not total process/reserved GPU memory.
 
 Save `protocol.json`, `last.pt`, `best.pt`, `progress.json`, `finished.json`, cached
 manifests/tokenizers/data, selections, frozen plan and environment lock together.

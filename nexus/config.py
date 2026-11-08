@@ -11,7 +11,7 @@ DATASETS = {
 }
 MODELS = {"deberta": "microsoft/deberta-v3-base", "roberta": "FacebookAI/roberta-base"}
 SEEDS = (11, 29, 47)
-ABLATIONS = ("no_gate", "uniform", "unbounded", "no_dropout")
+ABLATIONS = ("no_gate", "uniform", "unbounded", "no_dropout", "context_free")
 
 
 @dataclass
@@ -139,7 +139,7 @@ def evaluation_plan(include_dora=False):
                         )
                     )
     return {
-        "protocol": "lean-v2",
+        "protocol": "lean-v3",
         "runs": runs,
         "external": [
             {"dataset": task, "seed": seed, "method": "senticvec_paper_mlp"}

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .config import Run, evaluation_plan
 from .train import train
-from .util import read_json, write_json
+from .util import read_json, write_json, source_hash, sha256
 
 
 def selection_key(config):
@@ -64,8 +64,38 @@ def resolved_plan(selection_dir, include_dora=False):
         if not p.exists():
             raise FileNotFoundError(f"Tune first: {p}")
         selected = read_json(p)
+        if selected.get("code_sha256") != source_hash():
+            raise ValueError(f"HPO source differs from current code: {p}")
+        fixed = lambda d: {
+            k: v for k, v in d.items() if k not in ("lr", "head_lr", "seed")
+        }
+        if fixed(selected["config"]) != fixed(lookup.dict()):
+            raise ValueError(f"HPO fixed settings differ from final plan: {p}")
         cfg = replace(
             cfg, lr=selected["config"]["lr"], head_lr=selected["config"]["head_lr"]
         )
-        runs.append(dict(group=group, key=cfg.key, **cfg.dict()))
-    return dict(plan, runs=runs)
+        runs.append(
+            dict(
+                group=group,
+                key=cfg.key,
+                selection={
+                    "data_sha256": selected["data_sha256"],
+                    "code_sha256": selected["code_sha256"],
+                    "selection_sha256": sha256(p),
+                },
+                **cfg.dict(),
+            )
+        )
+    return dict(
+        plan, runs=runs, hyperparameters_selected=True, code_sha256=source_hash()
+    )
+
+
+def validate_selection(row, prepared):
+    selection = row.get("selection")
+    if not selection:
+        raise ValueError("Freeze a new final plan with --selections first")
+    if selection["code_sha256"] != source_hash():
+        raise ValueError("Frozen HPO source differs from current code")
+    if selection["data_sha256"] != sha256(Path(prepared) / "manifest.json"):
+        raise ValueError("Frozen HPO data differ from prepared data")

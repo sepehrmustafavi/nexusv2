@@ -11,10 +11,13 @@ from .config import DATASETS
 from .metrics import compute, probabilities
 from .train import restore_run, move, device_context
 from .util import write_json, write_jsonl, digest
+from .analysis import utility_summary, deletion_summary
 
 
 @torch.no_grad()
 def diagnose(root, prepared=None, limit=500, repeats=5):
+    if limit < 1 or repeats < 1:
+        raise ValueError("Positive diagnostic limit and repeats required")
     model, collate, device, cfg, manifest, data, saved = restore_run(root, prepared)
     if cfg.variant == "text":
         raise ValueError("Knowledge diagnostics require a knowledge variant")
@@ -170,6 +173,13 @@ def diagnose(root, prepared=None, limit=500, repeats=5):
             robustness=metrics,
             max_reconstruction_error=max(r["reconstruction_error"] for r in traces),
             max_empty_set_error=max(r["empty_set_error"] for r in traces),
+            utility=utility_summary(
+                traces,
+                multi,
+                saved["threshold"],
+                cfg.bound if cfg.variant not in ("unbounded", "static") else None,
+            ),
+            deletion=deletion_summary(curves, traces),
         ),
     )
     return outdir
@@ -182,6 +192,10 @@ def _sync(device):
 
 @torch.no_grad()
 def benchmark(root, prepared=None, batches=(1, 32), repetitions=30, warmup=5):
+    if repetitions < 1 or warmup < 0 or not batches or min(batches) < 1:
+        raise ValueError(
+            "Positive batch sizes/repetitions and nonnegative warmup required"
+        )
     model, collate, device, cfg, manifest, data, saved = restore_run(root, prepared)
     result = []
     for size in batches:
@@ -199,6 +213,8 @@ def benchmark(root, prepared=None, batches=(1, 32), repetitions=30, warmup=5):
         result.append(
             dict(
                 batch=size,
+                device=str(device),
+                precision=cfg.precision if device.type == "cuda" else "fp32",
                 median_ms=float(np.median(times)),
                 p95_ms=float(np.percentile(times, 95)),
                 scope="cached knowledge, device inputs; excludes tokenization and grounding",

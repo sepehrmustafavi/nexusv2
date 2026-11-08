@@ -70,7 +70,9 @@ class Nexus(nn.Module):
             self.rs = nn.Linear(hidden, k, bias=False)
             self.rk = nn.Linear(k, k)
             self.relevance = nn.Linear(k, 1, bias=False)
-            self.gate = nn.Linear(q + hidden + k, 1)
+            self.gate = nn.Linear(
+                k if config.variant == "context_free" else q + hidden + k, 1
+            )
             self.value = nn.Linear(k, classes, bias=False)
             nn.init.zeros_(self.value.weight)
             self.static_head = nn.Linear(k, classes, bias=False)
@@ -94,6 +96,9 @@ class Nexus(nn.Module):
                 module.requires_grad_(False)
         else:
             self.static_head.requires_grad_(False)
+            if config.variant == "context_free":
+                self.rq.requires_grad_(False)
+                self.rs.requires_grad_(False)
             if config.variant == "no_gate":
                 self.gate.requires_grad_(False)
             if config.variant == "uniform":
@@ -118,6 +123,8 @@ class Nexus(nn.Module):
             inactive = ("gate", "static_head")
         elif config.variant == "uniform":
             inactive = ("rq", "rs", "rk", "relevance", "static_head")
+        elif config.variant == "context_free":
+            inactive = ("rq", "rs", "static_head")
         else:
             inactive = ("static_head",)
         for name in inactive:
@@ -177,6 +184,8 @@ class Nexus(nn.Module):
         )
         if self.config.variant in ("uniform", "static"):
             e = torch.zeros_like(present, dtype=text.dtype)
+        elif self.config.variant == "context_free":
+            e = self.relevance(torch.tanh(self.rk(k))).squeeze(-1)
         else:
             e = self.relevance(
                 torch.tanh(self.rq(q)[:, None] + self.rs(local) + self.rk(k))
@@ -187,11 +196,12 @@ class Nexus(nn.Module):
         if self.config.variant in ("no_gate", "static"):
             gates = torch.ones_like(weights)
         else:
-            gates = torch.sigmoid(
-                self.gate(
-                    torch.cat([q[:, None].expand(-1, k.shape[1], -1), local, k], -1)
-                )
-            ).squeeze(-1)
+            gate_input = (
+                k
+                if self.config.variant == "context_free"
+                else torch.cat([q[:, None].expand(-1, k.shape[1], -1), local, k], -1)
+            )
+            gates = torch.sigmoid(self.gate(gate_input)).squeeze(-1)
         beta = weights * gates
         if self.config.variant == "static":
             values = self.static_head(k)

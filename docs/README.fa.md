@@ -10,6 +10,8 @@
 git clone https://github.com/sepehrmustafavi/nexusv2.git
 cd nexusv2
 python -m pip install -e .
+python -m pip install -r requirements-senticvec.txt
+python -m spacy download en_core_web_sm
 python -m nexus environment --output reports/environment.json
 ```
 
@@ -29,16 +31,7 @@ python -m nexus prepare --dataset goemotions --model deberta \
   --resource data/resources/senticnet8.json
 ```
 
-۴. چهار فایل پایلوت در `configs/pilot_*.json` هستند. نمونه اجرا:
-
-```bash
-python -m nexus train --config configs/pilot_mams_nexus.json \
-  --prepared data/prepared/mams/deberta --output runs/pilot --max-updates 200
-```
-
-همان فرمان را دوباره اجرا کن تا آموزش ادامه پیدا کند. این بار تعداد epoch، زمان و حافظه واقعی را اندازه می‌گیریم؛ اعداد تست محلی، نتیجه مقاله نیستند.
-
-۵. بعد از پایلوت، داده‌های بقیه ترکیب‌های مدل/دیتاست را آماده کن. تنظیم learning rate فقط با validation انجام می‌شود:
+۴. پایلوت در مسیر اصلی لازم نیست. داده‌های بقیه ترکیب‌های مدل/دیتاست را آماده کن و مستقیماً تنظیم learning rate را فقط با validation انجام بده:
 
 ```bash
 python scripts/make_hpo_configs.py
@@ -59,15 +52,19 @@ python -m nexus next --plan configs/final.json --output runs --max-updates 200
 
 ```bash
 python scripts/evaluate_selected.py --plan configs/final.json --runs runs --limit 1
-python -m nexus report --runs runs --output reports
+python -m nexus report --plan configs/final.json --runs runs --output reports
 ```
 
 ## تعداد آزمایش‌ها
 
-- ۱۰۲ آموزش نهایی در طرح اصلی؛ شامل ۶ اجرای SenticVec.
+- ۱۰۸ آموزش نهایی در طرح اصلی؛ شامل ۶ اجرای SenticVec.
 - ۲۴ اجرای اضافه برای تنظیم learning rate؛ اجرای منتخب seed اول دوباره استفاده می‌شود.
-- جمعاً ۱۲۶ کار آموزشی مستقل، به‌جز پایلوت.
+- جمعاً ۱۳۲ کار آموزشی مستقل، بدون مرحله پایلوت.
 - DoRA اختیاری است و با `--dora` به طرح اضافه می‌شود؛ Full fine-tuning در طرح اصلی نیست.
+
+ablation جدید `context_free` ورودی context را هم از relevance و هم از gate حذف می‌کند؛ کران خروجی و dropout حفظ می‌شوند. این کنترل با `uniform` و `no_gate` فرق دارد، چون در هرکدام از آن دو هنوز یک مسیر انتخاب وابسته به context باقی می‌ماند.
+
+گزارش فقط اجراهای پلن نهایی را می‌خواند و ناسازگاری کد، داده یا تنظیمات را رد می‌کند. فایل `inventory.json` کمبود آزمایش یا تحلیل را مشخص می‌کند. تحلیل کمک/آسیب دانش نسبت به شاخه متن همان مدل آموزش‌دیده است؛ با مقایسه دو مدل مستقل اشتباه نشود. بازبینی انسانی را پس از تکمیل واقعی annotationها با `audit-summary` خلاصه کن؛ قالب خالی پذیرفته نمی‌شود.
 
 ## تفاوت LoRA و Flexible-TADA
 

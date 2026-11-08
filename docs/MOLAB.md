@@ -3,8 +3,8 @@
 1. Clone the repository inside the marimo environment and install the project.
 2. Attach the GPU using MoLab's own interface; run `nexus environment` and inspect
    the actual assigned hardware and CUDA support.
-3. Obtain resources, prepare data and run the four bounded pilots. Record observed
-   throughput and checkpoint sizes. Do not infer runtime from GPU memory alone.
+3. Obtain resources and prepare data. No pilot stage is required. Record observed
+   throughput and checkpoint sizes during HPO; do not infer runtime from VRAM alone.
 4. Run validation tuning, freeze the selections and final plan, then use the
    `notebooks/molab.py` button or bounded CLI invocations to advance selected jobs.
 5. Persist artifacts outside the ephemeral session before it ends. Use a mounted

@@ -288,6 +288,15 @@ def prepare(
             count=len(rows),
             truncated=sum(r["truncated"] for r in prepared),
             with_knowledge=sum(bool(r["records"]) for r in prepared),
+            label_counts=[
+                sum(
+                    r["label"][i] if DATASETS[task]["multilabel"] else r["label"] == i
+                    for r in rows
+                )
+                for i in range(DATASETS[task]["classes"])
+            ],
+            sentence_groups=len({r["group"] for r in rows}),
+            records=sum(len(r["records"]) for r in prepared),
         )
     tokenizer.save_pretrained(out / "tokenizer")
     write_json(
