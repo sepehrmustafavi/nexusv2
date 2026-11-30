@@ -90,61 +90,86 @@ class Run:
         return f"{self.dataset}-{self.model}-{self.variant}-{self.adaptation}-s{self.seed}-{digest(self.dict())[:10]}"
 
 
-def evaluation_plan(include_dora=False):
-    runs = []
-    for model, tasks in [
-        ("deberta", list(DATASETS)),
-        ("roberta", ["sst5", "mams", "goemotions"]),
-    ]:
-        for task in tasks:
-            for variant in ("text", "nexus"):
-                for seed in SEEDS:
-                    runs.append(
-                        dict(
-                            group="overall",
-                            **Run(task, model, variant, seed=seed).dict(),
-                        )
-                    )
-    for task in ("mams", "goemotions"):
-        for seed in SEEDS:
-            runs.append(
-                dict(group="fusion", **Run(task, variant="static", seed=seed).dict())
+CORE_VARIANTS = ("text", "static", "nexus")
+CORE_ABLATIONS = ("context_free", "no_gate", "unbounded")
+DIAGNOSTIC_DATASETS = ("mams", "goemotions")
+CONFIRMATION_DATASETS = ("sst5", *DIAGNOSTIC_DATASETS)
+
+
+def evaluation_plan(
+    include_dora=False,
+    *,
+    include_roberta=False,
+    include_flex=False,
+    include_senticvec=False,
+):
+    runs = [
+        dict(
+            group="fusion" if variant == "static" else "overall",
+            **Run(task, "deberta", variant, seed=seed).dict(),
+        )
+        for task in DATASETS
+        for variant in CORE_VARIANTS
+        for seed in SEEDS
+    ]
+    runs.extend(
+        dict(group="ablation", **Run(task, variant=variant, seed=seed).dict())
+        for task in DIAGNOSTIC_DATASETS
+        for variant in CORE_ABLATIONS
+        for seed in SEEDS
+    )
+    if include_roberta:
+        runs.extend(
+            dict(
+                group="fusion" if variant == "static" else "overall",
+                **Run(task, "roberta", variant, seed=seed).dict(),
             )
-            for variant in ABLATIONS:
-                runs.append(
-                    dict(
-                        group="ablation", **Run(task, variant=variant, seed=seed).dict()
-                    )
+            for task in CONFIRMATION_DATASETS
+            for variant in CORE_VARIANTS
+            for seed in SEEDS
+        )
+    for enabled, policy, group, lr in (
+        (include_flex, "flex", "adaptation", 2e-5),
+        (include_dora, "dora", "optional_dora", 1e-4),
+    ):
+        if enabled:
+            runs.extend(
+                dict(
+                    group=group,
+                    **Run(
+                        task, variant=variant, adaptation=policy, seed=seed, lr=lr
+                    ).dict(),
                 )
-            for variant in ("text", "nexus"):
-                runs.append(
-                    dict(
-                        group="adaptation",
-                        **Run(
-                            task,
-                            variant=variant,
-                            adaptation="flex",
-                            seed=seed,
-                            lr=0.00002,
-                        ).dict(),
-                    )
-                )
-                if include_dora:
-                    runs.append(
-                        dict(
-                            group="optional_dora",
-                            **Run(
-                                task, variant=variant, adaptation="dora", seed=seed
-                            ).dict(),
-                        )
-                    )
+                for task in DIAGNOSTIC_DATASETS
+                for variant in ("text", "nexus")
+                for seed in SEEDS
+            )
     return {
-        "protocol": "lean-v3",
+        "protocol": "core-v4",
         "runs": runs,
         "external": [
             {"dataset": task, "seed": seed, "method": "senticvec_paper_mlp"}
-            for task in ("sst5", "tweet_eval")
+            for task in (("sst5", "tweet_eval") if include_senticvec else ())
             for seed in SEEDS
         ],
         "hpo_included": False,
+    }
+
+
+def add_plan_options(parser):
+    parser.add_argument("--dora", action="store_true", dest="include_dora")
+    parser.add_argument("--roberta", action="store_true", dest="include_roberta")
+    parser.add_argument("--flex", action="store_true", dest="include_flex")
+    parser.add_argument("--senticvec", action="store_true", dest="include_senticvec")
+
+
+def plan_options(args):
+    return {
+        key: getattr(args, key)
+        for key in (
+            "include_dora",
+            "include_roberta",
+            "include_flex",
+            "include_senticvec",
+        )
     }

@@ -15,7 +15,7 @@ from transformers import (
     RobertaModel,
 )
 
-from nexus.config import Run, evaluation_plan
+from nexus.config import CORE_VARIANTS, DATASETS, SEEDS, Run, evaluation_plan
 from nexus.data import Collate, tokenize_row, parse_absa
 from nexus.knowledge import Knowledge, convert_senticnet
 from nexus.model import Nexus
@@ -103,12 +103,23 @@ def row(
 
 def test_plan_counts_and_unique_keys():
     plan = evaluation_plan()
-    assert len(plan["runs"]) == 102 and len(plan["external"]) == 6
+    assert len(plan["runs"]) == 72 and not plan["external"]
     keys = [
         Run(**{k: v for k, v in r.items() if k != "group"}).key for r in plan["runs"]
     ]
-    assert len(set(keys)) == 102
-    assert len(evaluation_plan(True)["runs"]) == 114
+    assert len(set(keys)) == 72
+    main = [r for r in plan["runs"] if r["group"] != "ablation"]
+    assert {(r["dataset"], r["variant"], r["seed"]) for r in main} == {
+        (dataset, variant, seed)
+        for dataset in DATASETS
+        for variant in CORE_VARIANTS
+        for seed in SEEDS
+    }
+    assert all(r["model"] == "deberta" and r["adaptation"] == "lora" for r in main)
+    assert len(evaluation_plan(True)["runs"]) == 84
+    assert len(evaluation_plan(include_roberta=True)["runs"]) == 99
+    assert len(evaluation_plan(include_flex=True)["runs"]) == 84
+    assert len(evaluation_plan(include_senticvec=True)["external"]) == 6
 
 
 def test_grounding_missingness_visibility_occurrences(assets):
@@ -506,7 +517,7 @@ def test_plan_resolves_and_ablations_inherit(tmp_path):
             ),
         )
     plan = resolved_plan(tmp_path)
-    assert len(plan["runs"]) == 102 and plan["hyperparameters_selected"]
+    assert len(plan["runs"]) == 72 and plan["hyperparameters_selected"]
     assert all(r["lr"] == 0.0002 and "key" in r for r in plan["runs"])
     selected_file = tmp_path / (selection_key(Run("imdb", variant="text")) + ".json")
     changed = read_json(selected_file)
@@ -668,9 +679,9 @@ def test_multilabel_utility_counts_binary_decisions():
     result = utility_summary(
         [
             dict(
-                label=[1, 0],
-                text_logits=[-1, -1],
-                logits=[1, 1],
+                label=[1, 0, 0],
+                text_logits=[-1, -1, -3],
+                logits=[1, 1, -3],
                 eta=0.5,
                 coverage=0.2,
                 reconstruction_error=0,
@@ -678,10 +689,49 @@ def test_multilabel_utility_counts_binary_decisions():
             )
         ],
         True,
+        bound=4,
     )
-    assert result["total_decisions"] == 2
+    assert result["total_decisions"] == 3
     assert result["corrected"] == result["harmed"] == 1
     assert result["examples_with_any_label_change"] == 1
+
+    assert result["threshold_margin_condition_count"] == 1
+    assert result["threshold_margin_preservation_violations"] == 0
+
+
+def test_multilabel_deletion_targets_and_cohort_weighting():
+    from nexus.analysis import deletion_summary, multilabel_deletion_targets
+
+    targets = multilabel_deletion_targets(np.array([1.1, 2.0, 0.3]), 0.75)
+    assert targets == {
+        "top_logit": [1],
+        "predicted_active": [0, 1],
+        "nearest_threshold": [0],
+    }
+    assert (
+        multilabel_deletion_targets(np.array([-2, -1]), 0.75)["predicted_active"] == []
+    )
+    curves = [
+        dict(
+            id=i,
+            class_id=c,
+            label_scope=scope,
+            order=o,
+            fraction=0.5,
+            fixed_effect=x,
+            recomputed_effect=x,
+        )
+        for i, c, scope, o, x in [
+            ("a", 0, "predicted_active", "random0", 0),
+            ("a", 0, "predicted_active", "random1", 2),
+            ("a", 1, "predicted_active", "random0", 3),
+            ("a", 0, "nearest_threshold", "random0", 0),
+            ("b", 1, "predicted_active", "random0", 4),
+        ]
+    ]
+    result = deletion_summary(curves, [dict(id=i, records=[1]) for i in ("a", "b")])
+    active = [r for r in result if r["label_scope"] == "predicted_active"]
+    assert all(r["mean"] == 3 and r["label_decisions"] == 3 for r in active)
 
 
 def test_deletion_averages_repeats_before_examples_and_excludes_empty():
@@ -834,3 +884,43 @@ def test_human_audit_requires_real_frozen_annotations(tmp_path, assets):
     write_jsonl(sample, rows)
     with pytest.raises(ValueError, match="frozen grounding sample"):
         summarize_audit(root, sample)
+
+
+def test_primary_comparisons_use_frozen_matched_family(tmp_path, monkeypatch):
+    from nexus import report
+
+    runs = tmp_path / "runs"
+    plan = evaluation_plan()
+    plan["hyperparameters_selected"] = True
+    for spec in plan["runs"]:
+        cfg = Run(**{k: v for k, v in spec.items() if k != "group"})
+        spec["key"] = cfg.key
+        spec["selection"] = dict(
+            data_sha256=cfg.dataset, code_sha256="code", selection_sha256="selection"
+        )
+        if spec["group"] == "ablation":
+            continue
+        root = runs / cfg.key
+        write_json(
+            root / "protocol.json",
+            dict(config=cfg.dict(), manifest_sha256=cfg.dataset, code_sha256="code"),
+        )
+        for name in ("finished.json", "test_metrics.json", "test_predictions.jsonl"):
+            (root / name).touch()
+
+    def compare(a, b, output, draws):
+        assert len(a) == len(b) == 3 and draws == 10
+        assert all("-nexus-" in p.name for p in a)
+        assert all("-text-" in p.name or "-static-" in p.name for p in b)
+        return {"paired_cluster_randomization_p": 0.01}
+
+    monkeypatch.setattr(report, "paired_compare", compare)
+    result = report.compare_primary(runs, plan, tmp_path / "comparisons", draws=10)
+    adjusted = read_json(result["adjusted"])
+    assert len(adjusted) == result["comparisons"] == 12
+    assert {r["method_b"] for r in adjusted} == {"text", "static"}
+    assert all(r["holm_adjusted_p"] == pytest.approx(0.12) for r in adjusted)
+    a = next(runs.glob("imdb-deberta-static-lora-s11-*"))
+    (a / "test_predictions.jsonl").unlink()
+    with pytest.raises(ValueError, match="Missing selected test results"):
+        report.compare_primary(runs, plan, tmp_path / "missing")

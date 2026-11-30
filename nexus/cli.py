@@ -2,7 +2,14 @@ import argparse
 import json
 from pathlib import Path
 
-from .config import Run, DATASETS, MODELS, evaluation_plan
+from .config import (
+    Run,
+    DATASETS,
+    MODELS,
+    evaluation_plan,
+    add_plan_options,
+    plan_options,
+)
 from .util import read_json, write_json
 
 
@@ -23,7 +30,7 @@ def main(argv=None):
     q.add_argument("--raw-dir")
     q = sub.add_parser("plan")
     q.add_argument("--output", default="configs/plan.json")
-    q.add_argument("--dora", action="store_true")
+    add_plan_options(q)
     q.add_argument("--selections")
     for name in ("train", "tune"):
         q = sub.add_parser(name)
@@ -65,6 +72,11 @@ def main(argv=None):
     q.add_argument("--a", nargs="+", required=True)
     q.add_argument("--b", nargs="+", required=True)
     q.add_argument("--output", required=True)
+    q.add_argument("--draws", type=int, default=2000)
+    q = sub.add_parser("compare-primary")
+    q.add_argument("--runs", default="runs")
+    q.add_argument("--plan", default="configs/final.json")
+    q.add_argument("--output", default="reports/primary_comparisons")
     q.add_argument("--draws", type=int, default=2000)
     q = sub.add_parser("holm")
     q.add_argument("--files", nargs="+", required=True)
@@ -123,9 +135,9 @@ def main(argv=None):
         from .experiment import resolved_plan
 
         plan = (
-            resolved_plan(args.selections, args.dora)
+            resolved_plan(args.selections, **plan_options(args))
             if args.selections
-            else evaluation_plan(args.dora)
+            else evaluation_plan(**plan_options(args))
         )
         write_json(args.output, plan)
         result = {
@@ -287,6 +299,10 @@ def main(argv=None):
         from .report import paired_compare
 
         result = paired_compare(args.a, args.b, args.output, args.draws)
+    elif cmd == "compare-primary":
+        from .report import compare_primary
+
+        result = compare_primary(args.runs, args.plan, args.output, args.draws)
     elif cmd == "holm":
         from .report import holm
 

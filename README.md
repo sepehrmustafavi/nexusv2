@@ -12,11 +12,10 @@ branch, not the complete reasoning of the language encoder.
 
 - Six datasets: IMDb, SST-5, TweetEval sentiment, SemEval-2014 Restaurant
   aspect-term polarity, MAMS-ATSA, and 28-label GoEmotions.
-- DeBERTa-v3-base on all six; RoBERTa-base on SST-5, MAMS, and GoEmotions.
+- DeBERTa-v3-base on all six, with optional RoBERTa-base on SST-5, MAMS and GoEmotions.
 - Independent text logits plus bounded, context-selected knowledge contributions.
-- LoRA as the reference adaptation policy; paired Flexible-TADA comparisons;
-  optional DoRA. Full fine-tuning is supported but excluded from the lean plan.
-- Static-fusion baseline, five training ablations, paper-based SenticVec MLP.
+- LoRA as the reference adaptation policy, with optional Flexible-TADA and DoRA comparisons.
+- Matched Static Fusion baseline, three planned training ablations and optional SenticVec MLP.
 - Separate validation tuning and final test scoring; three seeds: **11, 29, 47**.
 - Exact optimizer-boundary resume, prediction traces, recomputed interventions,
   knowledge corruption/dropout, Amazon transfer, behavioral sets, paired statistics,
@@ -37,8 +36,6 @@ GPU-enabled installation supplied by the notebook service. Check GPU availabilit
 git clone https://github.com/sepehrmustafavi/nexusv2.git
 cd nexusv2
 python -m pip install -e .
-python -m pip install -r requirements-senticvec.txt
-python -m spacy download en_core_web_sm
 python -m pip install pytest
 python -m nexus environment --output reports/environment.json
 python -m pytest -q
@@ -49,7 +46,7 @@ package versions, container CPU/RAM limits when exposed, and git commit.
 Host-visible CPU/RAM totals are distinguished from container allocations. Do not describe another machine's resources as
 the resources allocated to the notebook. Freeze the complete observed environment
 with `python -m pip freeze > environment-lock.txt` after installation.
-Install SenticVec/spaCy dependencies before HPO, even if that baseline runs later;
+If running optional SenticVec, install its spaCy dependencies before HPO;
 package versions are part of each run fingerprint and must remain stable.
 
 ## Required external inputs
@@ -104,22 +101,28 @@ must use measurements from the actual campaign; no daily free quota is assumed.
 
 ## Final evaluation: tune, freeze, train, test
 
-The lean plan contains **102 in-house training runs + 6 SenticVec runs = 108**:
+The default protocol uses one backbone and matched comparisons on all six datasets.
 
-| Block | Training runs |
+| Block | Final training jobs |
 |---|---:|
-| DeBERTa: 6 tasks × text/NEXUS × 3 seeds | 36 |
-| RoBERTa: 3 tasks × text/NEXUS × 3 seeds | 18 |
-| DeBERTa Flexible-TADA: 2 tasks × text/NEXUS × 3 seeds | 12 |
-| Static fusion: 2 tasks × 3 seeds | 6 |
-| Five ablations: 2 tasks × 3 seeds | 30 |
-| SenticVec paper MLP: 2 tasks × 3 seeds | 6 |
+| DeBERTa + LoRA: 6 datasets × Text-only / Static Fusion / NEXUS × 3 seeds | 54 |
+| DeBERTa + LoRA: MAMS and GoEmotions × context-free / no-gate / unbounded × 3 seeds | 18 |
+| Total | 72 |
 
-Tuning adds runs. Selected seed-11 trials are reused, not retrained unnecessarily.
-The default search has **24 cells × 2 learning rates = 48 trials**; 24 selected
-trials are already in the final matrix. Thus the default total is **132 distinct
-training jobs**, with no pilot stage. Optional DoRA adds 16 distinct jobs (12 final,
-4 unselected tuning trials). Epoch counts and job duration vary.
+The **18 validation searches** each compare two learning rates with seed 11.
+The 18 winning trials are reused as final runs, leaving **90 distinct training
+jobs** total. No pilot stage is required. For each dataset, the three main
+methods share the prepared examples, backbone revision, seeds and tuning budget.
+
+Optional blocks must be declared before looking at test results. Pass the same
+flags to both the HPO generator and the final plan command:
+
+| Flag | Additional final jobs | Additional distinct training jobs with HPO |
+|---|---:|---:|
+| `--roberta`: all three main methods on SST-5, MAMS and GoEmotions | 27 | 36 |
+| `--flex`: paired Text-only / NEXUS on MAMS and GoEmotions | 12 | 16 |
+| `--dora`: paired Text-only / NEXUS on MAMS and GoEmotions | 12 | 16 |
+| `--senticvec`: external MLP on SST-5 and TweetEval | 6 | 6 |
 
 1. Prepare all required task/backbone combinations (same `prepare` command).
 2. Generate HPO configurations:
@@ -221,15 +224,16 @@ Diagnostics export full concept provenance/attributes/masks, relevance, gates,
 class contributions, coverage and admitted mass. Fixed subtraction and recomputed
 removal are distinct; the encoder state is held fixed in both. Signed class
 contrast is measured against the original fixed alternative. Multilabel traces
-retain all label contributions; deletion curves use one explicitly identified
-predicted label per example. Empty knowledge recovers the **same trained model's
+retain all label contributions. Deletion curves report separate cohorts for
+the top-logit label, all labels predicted active, and the label closest to the
+frozen validation threshold in logit space. Cohorts may overlap. Empty knowledge recovers the **same trained model's
 text logits**, not a separately trained text baseline.
 
 Summaries include corrected/harmed decisions relative to that internal text head,
-coverage/admitted-mass strata, observed bound excess and multiclass sufficient
-margin-condition checks. Multilabel utility counts binary label decisions.
-Deletion summaries exclude zero-record examples and average repeated random
-orders within each example before computing the across-example sample SD.
+coverage/admitted-mass strata, observed bound excess, multiclass margin checks
+and multilabel threshold-margin checks. Multilabel utility counts binary label
+decisions. Deletion summaries exclude zero-record examples and average over
+repetitions per label and labels per example before summarizing across examples.
 These summaries describe the diagnostic sample, not necessarily the full test set.
 
 Random deletion masks are shared by sample ID across methods. Attribute reversal
@@ -282,6 +286,14 @@ python -m nexus behavior-test --run runs/EXACT_MAMS_RUN \
 
 ## Statistical comparison and Chapter 4 exports
 
+Generate the prespecified 12 paired tests and their joint Holm adjustment:
+
+```bash
+python -m nexus compare-primary --plan configs/final.json --runs runs
+```
+
+For additional comparisons:
+
 ```bash
 python -m nexus compare --a RUN_A_SEED11 RUN_A_SEED29 RUN_A_SEED47 \
   --b RUN_B_SEED11 RUN_B_SEED29 RUN_B_SEED47 \
@@ -308,7 +320,7 @@ a second directory on the same ephemeral disk is not durable storage.
 ## Repository layout
 
 - `nexus/`: current methodology, data, training, diagnostics and reporting.
-- `configs/`: the 108-run protocol template and optional legacy pilot configs.
+- `configs/`: the 72-run core protocol template and optional legacy pilot configs.
 - `scripts/`: HPO config generation, selected evaluation, resource download.
 - `tests/`: offline mathematical, adaptation and resume/integration checks.
 - `docs/`: protocol, dataset schemas, reproduction and Chapter 4 mapping.

@@ -2,16 +2,16 @@
 
 import argparse
 from pathlib import Path
-from nexus.config import Run, evaluation_plan
+from nexus.config import Run, evaluation_plan, add_plan_options, plan_options
 from nexus.experiment import selection_key
 from nexus.util import write_json
 
 p = argparse.ArgumentParser()
 p.add_argument("--output", default="configs/hpo")
-p.add_argument("--dora", action="store_true")
+add_plan_options(p)
 a = p.parse_args()
 unique = {}
-for row in evaluation_plan(a.dora)["runs"]:
+for row in evaluation_plan(**plan_options(a))["runs"]:
     if row["group"] == "ablation" or row["seed"] != 11:
         continue
     cfg = Run(**{k: v for k, v in row.items() if k != "group"})

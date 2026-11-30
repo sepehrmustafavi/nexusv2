@@ -11,7 +11,7 @@ from .config import DATASETS
 from .metrics import compute, probabilities
 from .train import restore_run, move, device_context
 from .util import write_json, write_jsonl, digest
-from .analysis import utility_summary, deletion_summary
+from .analysis import utility_summary, deletion_summary, multilabel_deletion_targets
 
 
 @torch.no_grad()
@@ -34,15 +34,13 @@ def diagnose(root, prepared=None, limit=500, repeats=5):
         original = out["logits"][0]
         contribution = out["contributions"][0]
         if multi:
-            # One fixed predicted label per example for deletion curves; complete
-            # per-label contributions are still exported, including negative ones.
-            c = int(original.argmax())
-            alt = None
-            scores = contribution[:, c]
+            targets = multilabel_deletion_targets(
+                original.cpu().numpy(), saved["threshold"]
+            )
+            c, alt = targets["top_logit"][0], None
         else:
-            top = original.topk(2).indices.tolist()
-            c, alt = top
-            scores = contribution[:, c] - contribution[:, alt]
+            c, alt = original.topk(2).indices.tolist()
+            targets = {"class_contrast": [c]}
         reconstructed = out["text_logits"] + out["contributions"].sum(1)
         no_kg = model(batch, keep=torch.zeros_like(batch["present"]), state=state)[
             "logits"
@@ -65,6 +63,7 @@ def diagnose(root, prepared=None, limit=500, repeats=5):
                 label=row["label"],
                 class_id=c,
                 alternative=alt,
+                deletion_targets=targets,
                 logits=original.cpu().tolist(),
                 text_logits=out["text_logits"][0].cpu().tolist(),
                 eta=float(out["eta"][0]),
@@ -79,37 +78,57 @@ def diagnose(root, prepared=None, limit=500, repeats=5):
                 ),
             )
         )
-        orders = {
-            "support": torch.argsort(scores[:m], descending=True).tolist(),
-            "reverse": torch.argsort(scores[:m]).tolist(),
-        }
         rng = np.random.default_rng(int(digest(row["id"])[:8], 16))
-        for rep in range(repeats):
-            orders[f"random{rep}"] = rng.permutation(m).tolist()
-
-        def contrast(z):
-            return z[c] if multi else z[c] - z[alt]
-
-        for name, order in orders.items():
-            for fraction in (0.0, 0.1, 0.25, 0.5, 0.75, 1.0):
-                n = math.ceil(fraction * m)
-                removed = order[:n]
-                keep = batch["present"].clone()
-                keep[0, removed] = False
-                fixed = original - contribution[removed].sum(0)
-                recomputed = model(batch, keep=keep, state=state)["logits"][0]
-                curves.append(
-                    dict(
-                        id=row["id"],
-                        order=name,
-                        fraction=fraction,
-                        removed=n,
-                        fixed_effect=float(contrast(original) - contrast(fixed)),
-                        recomputed_effect=float(
-                            contrast(original) - contrast(recomputed)
-                        ),
-                    )
-                )
+        random_orders = {
+            f"random{rep}": rng.permutation(m).tolist() for rep in range(repeats)
+        }
+        fixed_and_recomputed = {}
+        for scope, labels in targets.items():
+            for label in labels:
+                scores = contribution[:, label]
+                if alt is not None:
+                    scores = scores - contribution[:, alt]
+                orders = {
+                    "support": torch.argsort(
+                        scores[:m], descending=True, stable=True
+                    ).tolist(),
+                    "reverse": torch.argsort(scores[:m], stable=True).tolist(),
+                    **random_orders,
+                }
+                for name, order in orders.items():
+                    for fraction in (0.0, 0.1, 0.25, 0.5, 0.75, 1.0):
+                        removed = tuple(sorted(order[: math.ceil(fraction * m)]))
+                        if removed not in fixed_and_recomputed:
+                            indices = list(removed)
+                            keep = batch["present"].clone()
+                            keep[0, indices] = False
+                            fixed_effect = contribution[indices].sum(0)
+                            recomputed_effect = (
+                                original
+                                - model(batch, keep=keep, state=state)["logits"][0]
+                            )
+                            fixed_and_recomputed[removed] = (
+                                fixed_effect,
+                                recomputed_effect,
+                            )
+                        fixed_effect, recomputed_effect = fixed_and_recomputed[removed]
+                        fixed_delta = fixed_effect[label]
+                        recomputed_delta = recomputed_effect[label]
+                        if alt is not None:
+                            fixed_delta = fixed_delta - fixed_effect[alt]
+                            recomputed_delta = recomputed_delta - recomputed_effect[alt]
+                        curves.append(
+                            dict(
+                                id=row["id"],
+                                label_scope=scope,
+                                class_id=label,
+                                order=name,
+                                fraction=fraction,
+                                removed=len(removed),
+                                fixed_effect=float(fixed_delta),
+                                recomputed_effect=float(recomputed_delta),
+                            )
+                        )
         for drop in (0.0, 0.25, 0.5, 0.75, 1.0):
             for rep in range(repeats):
                 # Same example/resource/mask seed for every compared method.

@@ -50,8 +50,8 @@ def tune(
     return record
 
 
-def resolved_plan(selection_dir, include_dora=False):
-    plan = evaluation_plan(include_dora)
+def resolved_plan(selection_dir, include_dora=False, **options):
+    plan = evaluation_plan(include_dora, **options)
     runs = []
     for spec in plan["runs"]:
         group = spec.pop("group")

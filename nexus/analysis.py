@@ -5,6 +5,23 @@ import numpy as np
 from .metrics import compute, probabilities
 
 
+def threshold_logit(threshold):
+    if not 0 < threshold < 1:
+        raise ValueError("Multilabel threshold must be in (0, 1)")
+    return np.log(threshold) - np.log1p(-threshold)
+
+
+def multilabel_deletion_targets(logits, threshold):
+    boundary = threshold_logit(threshold)
+    return {
+        "top_logit": [int(logits.argmax())],
+        "predicted_active": np.flatnonzero(
+            probabilities(logits, True) >= threshold
+        ).tolist(),
+        "nearest_threshold": [int(np.abs(logits.astype(float) - boundary).argmin())],
+    }
+
+
 def utility_summary(traces, multilabel, threshold=0.5, bound=None):
     """Compare augmented output with the SAME trained model's internal text head."""
     if not traces:
@@ -66,7 +83,14 @@ def utility_summary(traces, multilabel, threshold=0.5, bound=None):
         excess = np.maximum(np.abs(z - text).max(1) - bound * eta, 0)
         result["max_bound_excess"] = float(excess.max())
         result["bound_violation_count"] = int((excess > 1e-5).sum())
-        if not multilabel:
+        if multilabel:
+            margin = np.abs(text - threshold_logit(threshold))
+            eligible = margin > bound * eta[:, None] + 1e-5
+            result["threshold_margin_condition_count"] = int(eligible.sum())
+            result["threshold_margin_preservation_violations"] = int(
+                (eligible & changed).sum()
+            )
+        else:
             top = np.argsort(text, axis=1)[:, -2:]
             ids = np.arange(len(text))
             margin = text[ids, top[:, 1]] - text[ids, top[:, 0]]
@@ -88,13 +112,21 @@ def deletion_summary(curves, traces):
             continue
         order = "random" if r["order"].startswith("random") else r["order"]
         for effect in ("fixed_effect", "recomputed_effect"):
-            key = (order, r["fraction"], effect)
-            cells.setdefault(key, {}).setdefault(r["id"], []).append(r[effect])
+            key = (r.get("label_scope", "class_contrast"), order, r["fraction"], effect)
+            units = cells.setdefault(key, {}).setdefault(r["id"], {})
+            units.setdefault(r.get("class_id"), []).append(r[effect])
     rows = []
-    for (order, fraction, effect), examples in sorted(cells.items()):
-        values = np.array([np.mean(v) for v in examples.values()])
+    for (label_scope, order, fraction, effect), examples in sorted(cells.items()):
+        values = np.array(
+            [
+                np.mean([np.mean(repeats) for repeats in labels.values()])
+                for labels in examples.values()
+            ]
+        )
         rows.append(
             dict(
+                label_scope=label_scope,
+                label_decisions=sum(len(labels) for labels in examples.values()),
                 order=order,
                 fraction=fraction,
                 effect=effect,

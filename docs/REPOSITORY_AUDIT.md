@@ -1,4 +1,4 @@
-# Method and Chapter 4 implementation audit — 2026-11-08
+# Method and Chapter 4 implementation audit
 
 This revision fixes evaluation infrastructure. It does not contain completed
 benchmark experiments or evidence that knowledge improves every task.
@@ -16,12 +16,10 @@ benchmark experiments or evidence that knowledge improves every task.
 
 ## Campaign size
 
-Default: 102 in-house final runs plus six SenticVec runs = 108 final runs.
-There are 24 two-trial validation searches: 48 trials, of which 24 selected
-seed-11 runs are reused. Therefore there are 132 distinct training jobs total.
-The new context-free control adds six final training jobs to the previous plan.
-DoRA remains optional and adds 16 distinct training jobs. Full fine-tuning is
-supported but not required by the default campaign. These are counts, not hours.
+Default: 54 matched main runs and 18 controlled ablations, for 72 final
+runs. The 18 unselected validation trials make 90 distinct training jobs.
+For GoEmotions, diagnostics also report label-level threshold stability and
+deletion curves for predicted-active and nearest-threshold labels.
 
 ## Before writing Chapter 4
 

@@ -1,5 +1,14 @@
 # Validation record
 
+## Core evaluation protocol checks
+
+- 58 offline CPU tests passed. Coverage includes exact main-matrix matching,
+  optional plan generation, frozen HPO selections, multilabel threshold-margin
+  diagnostics, deletion cohort aggregation, and the 12-test Holm family.
+- The CLI regenerated the committed 72-run template byte for byte. The HPO
+  generator produced 18 core cells and 35 with all optional blocks selected.
+- Ruff undefined-name/import checks and Python compilation passed.
+
 ## Audit revision checks, 2026-11-08
 
 - `python -m pytest -q`: **56 passed** locally (CPU, 10.04 seconds).

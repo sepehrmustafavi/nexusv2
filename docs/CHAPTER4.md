@@ -6,10 +6,10 @@
 | 4.2 Datasets | prepared manifest.json, 4.2_datasets.csv; actual label/count audits |
 | 4.3 Evaluation Metrics | 4.3_metric_definitions.json, 4.3_per_label_f1.csv; metrics.py |
 | 4.4 Hyperparameter Optimization | selections/*.json, 4.4_hyperparameters.csv |
-| 4.5 Overall Performance | 4.5_overall.csv; primary NEXUS vs matched text comparison |
-| 4.6 Ablation Study | 4.6_ablation.csv; five controlled training removals including context_free; deletion/robustness |
+| 4.5 Overall Performance | 4.5_overall.csv; NEXUS vs matched Text-only and Static Fusion across all six datasets |
+| 4.6 Ablation Study | 4.6_ablation.csv; context_free, no_gate and unbounded on MAMS and GoEmotions; deletion/robustness |
 | 4.7 Complexity Analysis | finished.json, complexity.json, end_to_end_latency.json, 4.7_*.csv |
-| 4.8 Baseline Comparison | 4.8_baselines.csv; Static fusion, Flexible-TADA, SenticVec |
+| 4.8 Baseline Comparison | 4.8_baselines.csv; Static Fusion across all six datasets, optional Flexible-TADA/DoRA and SenticVec |
 | 4.9 Discussions | 4.9_diagnostics.json, knowledge_utility.csv, deletion_curves.csv, ood.json, behavior.json, grounding_audit.json (all prefixed 4.9_) |
 
 `report` consumes measured artifacts only. Empty tables explicitly report no
@@ -30,8 +30,7 @@ availability checks, not certification of scientific adequacy: verify planned
 task/seed coverage, human annotations and paired statistical files yourself.
 
 4.5 should explain the central predictive result. 4.8 should discuss alternatives
-and their costs, rather than repeat the same table. Statistical comparison files
-and Holm adjustment can accompany both sections. Do not average unrelated metric
+and their costs, rather than repeat the same table. Generate 12 primary comparison files (NEXUS against each baseline on every DeBERTa dataset) and apply Holm jointly with `python -m nexus compare-primary`. Do not average unrelated metric
 scales into one headline score.
 
 Diagnostics distinguish explainable branch accounting from empirical intervention

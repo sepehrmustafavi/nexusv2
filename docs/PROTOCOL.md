@@ -26,7 +26,7 @@ backbone parameters can change. All new NEXUS modules remain trainable.
 | Setting | Value |
 |---|---|
 | Main encoder | microsoft/deberta-v3-base |
-| Confirmation encoder | FacebookAI/roberta-base |
+| Optional confirmation encoder | FacebookAI/roberta-base |
 | Seeds | 11, 29, 47 |
 | Effective batch | 32 = microbatch 8 × accumulation 4 |
 | Evaluation batch | 32 |
@@ -52,12 +52,12 @@ embedding. Context enters selection/gating, not the external-only value map.
 
 ## Tuning and final evaluation
 
-`make_hpo_configs.py` creates 24 searches: 18 overall architecture cells,
-4 Flexible-TADA cells, 2 static-fusion cells. Each searches two learning rates
-with seed 11 and otherwise equal maximum training/early stopping:
+`make_hpo_configs.py` creates 18 core searches: one for each dataset and
+each of Text-only, Static Fusion and NEXUS. Each searches two learning rates
+with seed 11 and identical maximum training/early stopping rules:
 
 - LoRA and optional DoRA: 1e-4, 2e-4.
-- Flexible-TADA: 1e-5, 2e-5.
+- Optional Flexible-TADA: 1e-5, 2e-5.
 - New modules: fixed 1e-3 in every arm.
 
 Maximum validation Macro-F1 selects the trial for exclusive tasks; validation
@@ -67,12 +67,11 @@ The selected checkpoint/threshold is frozen before test evaluation. Ablations
 inherit full-NEXUS selected rates; they are controlled removals, not separately
 tuned competitors. Static fusion receives its own equal-budget search.
 
-102 in-house final runs + 6 external final runs = 108. Since selected seed-11
-trials are already final runs, HPO adds 24 distinct unselected jobs, yielding
-132 total training jobs, with no pilot stage. `--dora` adds 12 final jobs
-and four HPO cells (eight trials, four reused), or 16 additional distinct jobs.
-Model count and epochs are not GPU-hour predictions. This is a restricted
-learning-rate search, not joint optimization of rank, bound and dropout.
+The core has 54 main runs and 18 ablations (72 final runs). The 18 unselected
+HPO trials bring the total to 90 distinct training jobs. The optional
+`--roberta`, `--flex`, `--dora`, and `--senticvec` blocks add 36, 16, 16, and
+6 distinct jobs respectively. Freeze optional coverage before test scoring.
+This is a restricted learning-rate search. Job count is not GPU hours.
 
 ## Main comparisons
 
@@ -82,9 +81,9 @@ its output map is unrestricted. This baseline is defined here, not attributed to
 a published method. SenticVec is a separate resource/model and not a
 parameter-matched control. Do not attribute its differences solely to fusion.
 
-The five core training ablations are `no_gate`, `uniform`, `unbounded`,
-`no_dropout`, and `context_free`. `no_dropout` disables knowledge dropout only,
-not adapter/backbone dropout. `context_free` removes query/local-state inputs
+The core training ablations on MAMS and GoEmotions are `no_gate`,
+`unbounded`, and `context_free`. `uniform` and `no_dropout` remain supported
+for explicit experiments outside the core plan. `context_free` removes query/local-state inputs
 from BOTH relevance and admission, retaining the bounded value map, availability
 masks, metadata and knowledge dropout. Its correction depends on the grounded
 record set but not contextual hidden states. It is not identical to static fusion,
@@ -93,11 +92,20 @@ relevance; `uniform` retains contextual admission. A strict capacity-matched ext
 are not part of the agreed reduced matrix; test-time attribute corruption does
 not stand in for retraining on corrupted resources.
 
+The primary statistical family contains 12 comparisons: NEXUS versus Text-only
+and NEXUS versus Static Fusion on each of the six DeBERTa datasets. Pair all
+three seed runs by test ID and apply Holm across that family. Ablations and
+optional blocks are reported separately from the primary family.
+
 ## Diagnostics and boundaries
 
 - Fixed subtraction is arithmetic accounting, not independent faithfulness proof.
 - Recomputed removal reruns normalization/gating over remaining records and keeps
   the contextual state unchanged. No monotonic deletion behavior is assumed.
+- Multilabel deletion uses the unmodified top-logit, predicted-active and
+  nearest-threshold label scopes. The threshold-margin check counts binary
+  decisions where the text-logit distance to the threshold exceeds B times
+  admitted mass.
 - Text interventions re-tokenize, re-encode and re-ground both paths.
 - Zero-coverage inputs have zero correction. Coverage and admitted mass are not
   calibrated confidence probabilities.

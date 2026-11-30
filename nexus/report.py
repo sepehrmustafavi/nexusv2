@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import DATASETS, Run
+from .config import CORE_VARIANTS, DATASETS, SEEDS, Run
 from .util import read_json, read_jsonl, write_json, digest, sha256
 
 
@@ -188,7 +188,7 @@ def collect(root, output="reports", plan=None, selections="selections"):
         [
             r
             for r in summary
-            if r["variant"] in ("text", "nexus") and r["adaptation"] == "lora"
+            if r["variant"] in CORE_VARIANTS and r["adaptation"] == "lora"
         ],
     )
     per_label = []
@@ -528,3 +528,76 @@ def holm(files, output):
         )
         rows[i]["holm_adjusted_p"] = min(1.0, float(maximum))
     write_json(output, rows)
+
+
+def compare_primary(root, plan, output, draws=2000):
+    """Compare the three matched DeBERTa arms across the fixed six-dataset family."""
+    selected, _ = selected_runs(root, plan)
+    paths = {}
+    for path, item in selected.items():
+        cfg = item["config"]
+        if (
+            cfg is not None
+            and cfg["model"] == "deberta"
+            and cfg["adaptation"] == "lora"
+            and cfg["variant"] in CORE_VARIANTS
+        ):
+            cell = (cfg["dataset"], cfg["variant"], cfg["seed"])
+            if cell in paths:
+                raise ValueError(f"Multiple selected jobs for {cell}")
+            paths[cell] = Path(path)
+    for dataset in DATASETS:
+        data_hashes = set()
+        for variant in CORE_VARIANTS:
+            for seed in SEEDS:
+                cell = (dataset, variant, seed)
+                path = paths.get(cell)
+                if path is None or not all(
+                    (path / name).is_file()
+                    for name in (
+                        "finished.json",
+                        "test_metrics.json",
+                        "test_predictions.jsonl",
+                    )
+                ):
+                    raise ValueError(f"Missing selected test results for {cell}")
+                protocol = read_json(path / "protocol.json")
+                item = selected[str(path)]
+                if (
+                    protocol["config"] != item["config"]
+                    or protocol["manifest_sha256"] != item["selection"]["data_sha256"]
+                    or protocol["code_sha256"] != item["selection"]["code_sha256"]
+                ):
+                    raise ValueError(f"Run differs from frozen selection for {cell}")
+                fingerprint = protocol.get("fingerprint")
+                if fingerprint and any(
+                    read_json(path / name).get("fingerprint") != fingerprint
+                    for name in ("finished.json", "test_metrics.json")
+                ):
+                    raise ValueError(
+                        f"Scored artifact differs from protocol for {cell}"
+                    )
+                data_hashes.add(protocol["manifest_sha256"])
+        if len(data_hashes) != 1:
+            raise ValueError(
+                f"Primary methods use different prepared data for {dataset}"
+            )
+
+    output = Path(output)
+    family = []
+    for dataset in DATASETS:
+        for baseline in ("text", "static"):
+            comparison_file = output / f"{dataset}-nexus-vs-{baseline}.json"
+            result = paired_compare(
+                [paths[dataset, "nexus", seed] for seed in SEEDS],
+                [paths[dataset, baseline, seed] for seed in SEEDS],
+                comparison_file,
+                draws,
+            )
+            write_json(
+                comparison_file, dict(result, method_a="nexus", method_b=baseline)
+            )
+            family.append(comparison_file)
+    adjusted = output / "primary_holm.json"
+    holm(family, adjusted)
+    return dict(comparisons=len(family), adjusted=str(adjusted))

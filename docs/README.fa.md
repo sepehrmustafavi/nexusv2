@@ -10,8 +10,6 @@
 git clone https://github.com/sepehrmustafavi/nexusv2.git
 cd nexusv2
 python -m pip install -e .
-python -m pip install -r requirements-senticvec.txt
-python -m spacy download en_core_web_sm
 python -m nexus environment --output reports/environment.json
 ```
 
@@ -57,10 +55,10 @@ python -m nexus report --plan configs/final.json --runs runs --output reports
 
 ## تعداد آزمایش‌ها
 
-- ۱۰۸ آموزش نهایی در طرح اصلی؛ شامل ۶ اجرای SenticVec.
-- ۲۴ اجرای اضافه برای تنظیم learning rate؛ اجرای منتخب seed اول دوباره استفاده می‌شود.
-- جمعاً ۱۳۲ کار آموزشی مستقل، بدون مرحله پایلوت.
-- DoRA اختیاری است و با `--dora` به طرح اضافه می‌شود؛ Full fine-tuning در طرح اصلی نیست.
+- ۵۴ اجرای اصلی با DeBERTa و LoRA: سه روش روی هر شش دیتاست و سه seed.
+- ۱۸ اجرای ablation برای context_free، no_gate و unbounded روی MAMS و GoEmotions.
+- ۱۸ اجرای اضافه برای تنظیم learning rate. اجرای منتخب seed اول دوباره استفاده می‌شود.
+- جمعاً ۹۰ کار آموزشی مستقل، بدون پایلوت. گزینه‌های اختیاری: `--roberta`، `--flex`، `--dora` و `--senticvec`.
 
 ablation جدید `context_free` ورودی context را هم از relevance و هم از gate حذف می‌کند؛ کران خروجی و dropout حفظ می‌شوند. این کنترل با `uniform` و `no_gate` فرق دارد، چون در هرکدام از آن دو هنوز یک مسیر انتخاب وابسته به context باقی می‌ماند.
 
