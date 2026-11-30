@@ -60,6 +60,11 @@ Research resources are not redistributed here; obtain them under their own terms
    supports the standard numeric record layout and named `sentics` attributes.
    RDF/XML/OWL must first be exported to the documented JSON schema; it is not
    silently interpreted as Python. Set the version to the actual downloaded release.
+   The unversioned publisher download now contains version 9. For this version-8
+   protocol, a [July 2025 research mirror](https://github.com/emmagarcia08/fake-news-and-filter-bubble-analysis/blob/79ad691d14c88f2d6c5109783714e27dd5da68e1/sentiment_analysis/senticnet.py)
+   accompanies a thesis that identifies its source as SenticNet 8. Its data-only
+   file SHA256 is `7d19c6f63f809200a05baf432a66d587cd46d9f91961e2175ffd7dafe7901005`
+   and it yields 295,293 records before canonicalization.
 2. For SemEval, obtain official Restaurant training/test XML from
    [SemEval-2014 Task 4](https://alt.qcri.org/semeval2014/task4/), and place them as
    `data/raw/semeval14/train.xml` and `data/raw/semeval14/test.xml`.

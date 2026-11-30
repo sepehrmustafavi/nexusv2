@@ -236,6 +236,15 @@ def test_convert_data_only_no_execution(tmp_path):
     out = tmp_path / "kg.json"
     convert_senticnet(p, out, "8")
     assert Knowledge(out).raw["entries"]["good"] == [0.8, 0.1, 0.2, 0.3, 0.4]
+    p.write_text(
+        "senticnet={}\n"
+        "senticnet['good'] = [0.1,0.2,0.3,0.4,'a','b','positive',0.8]\n"
+        "senticnet[':'-d'] = [1,0,0,0,'a','b','positive',1]\n"
+        "senticnet['] ='] = [0,0,0,0,'a','b','neutral',0]\n"
+    )
+    convert_senticnet(p, out, "8")
+    assert read_json(out)["entries"][":'-d"] == [1, 1, 0, 0, 0]
+    assert read_json(out)["entries"]["] ="] == [0, 0, 0, 0, 0]
     p.write_text("senticnet = __import__('os').system('false')")
     with pytest.raises((ValueError, TypeError)):
         convert_senticnet(p, out, "8")

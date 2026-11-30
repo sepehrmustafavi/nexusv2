@@ -110,6 +110,71 @@ class Knowledge:
         return sorted(accepted, key=lambda r: (r["start"], r["end"], r["concept"]))
 
 
+FLAT_RECORD = re.compile(r"senticnet\[(.+?)\]\s*=\s*(\[.*\]|\(.*\)|\{.*\})")
+EMPTY_DICTIONARY = re.compile(r"senticnet\s*=\s*\{\s*\}")
+
+
+def flat_senticnet_records(lines):
+    for line_number, line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = FLAT_RECORD.fullmatch(line)
+        if match is None:
+            raise ValueError(f"Expected a SenticNet record on line {line_number}")
+        key, value = match.groups()
+        try:
+            concept = ast.literal_eval(key)
+        except SyntaxError:
+            # Some released records wrap emoticons in unescaped quotes or a trailing backslash.
+            unquoted = key[1:-1]
+            if (
+                key[:1] != "'"
+                or key[-1:] != "'"
+                or not ("'" in unquoted or unquoted.endswith("\\"))
+            ):
+                raise ValueError(
+                    f"Invalid SenticNet key on line {line_number}"
+                ) from None
+            concept = unquoted
+        if not isinstance(concept, str):
+            raise ValueError(f"Invalid SenticNet key on line {line_number}")
+        yield concept, ast.literal_eval(value)
+
+
+def senticnet_records(path):
+    if path.suffix == ".json":
+        yield from read_json(path).items()
+        return
+    with path.open(encoding="utf-8-sig") as stream:
+        lines = enumerate(stream, 1)
+        first = next(
+            (
+                line.strip()
+                for _, line in lines
+                if line.strip() and not line.lstrip().startswith("#")
+            ),
+            "",
+        )
+        if EMPTY_DICTIONARY.fullmatch(first):
+            yield from flat_senticnet_records(lines)
+            return
+
+    # Small user-provided Python dictionaries can also use multiline literals.
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    if (
+        len(tree.body) != 1
+        or not isinstance(tree.body[0], ast.Assign)
+        or len(tree.body[0].targets) != 1
+    ):
+        raise ValueError("Expected a data-only senticnet = {...} assignment")
+    statement = tree.body[0]
+    target = statement.targets[0]
+    if not isinstance(target, ast.Name) or target.id != "senticnet":
+        raise ValueError("Expected a data-only senticnet = {...} assignment")
+    yield from ast.literal_eval(statement.value).items()
+
+
 def convert_senticnet(source, output, version):
     """Read data-only Python dictionaries via literal_eval; never execute resource code.
 
@@ -118,33 +183,8 @@ def convert_senticnet(source, output, version):
     attributes are retained; relation links are not treated as sentiment.
     """
     path = Path(source)
-    if path.suffix == ".json":
-        raw = read_json(path)
-    else:
-        tree = ast.parse(path.read_text(encoding="utf8"))
-        raw = None
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "senticnet" for t in node.targets
-            ):
-                raw = ast.literal_eval(node.value)
-            elif (
-                isinstance(node, ast.Assign)
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Subscript)
-            ):
-                target = node.targets[0]
-                if (
-                    isinstance(target.value, ast.Name)
-                    and target.value.id == "senticnet"
-                ):
-                    if raw is None:
-                        raw = {}
-                    raw[ast.literal_eval(target.slice)] = ast.literal_eval(node.value)
-        if raw is None:
-            raise ValueError("Expected a data-only senticnet = {...} assignment")
     entries = {}
-    for concept, item in raw.items():
+    for concept, item in senticnet_records(path):
         if isinstance(item, dict):
             sentics = item.get("sentics", item)
             polarity = item.get(
