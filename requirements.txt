@@ -5,7 +5,9 @@ peft==0.17.1
 accelerate==1.11.0
 datasets==3.6.0
 huggingface-hub>=0.34,<1
-sentencepiece>=0.2,<0.3
+# Keep the DeBERTa tokenizer compatible with the Protobuf 6 runtime.
+sentencepiece==0.2.1
+protobuf>=6.33.6,<7
 safetensors>=0.5,<1
 numpy>=1.26,<3
 scikit-learn>=1.5,<1.8

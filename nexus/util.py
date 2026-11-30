@@ -139,6 +139,7 @@ def environment():
         "scipy",
         "tokenizers",
         "sentencepiece",
+        "protobuf",
         "safetensors",
         "psutil",
         "huggingface-hub",
