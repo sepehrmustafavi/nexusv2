@@ -5,7 +5,7 @@ from functools import partial
 
 DATASETS = ("mams", "imdb", "semeval14", "sst5")
 SEEDS = {11, 29, 47}
-MAIN_VARIANTS = {"text", "static", "nexus"}
+MAIN_VARIANTS = (("overall", {"text", "nexus"}), ("fusion", {"static"}))
 ABLATIONS = {"context_free", "no_gate", "unbounded"}
 
 
@@ -15,8 +15,8 @@ def paper_rows(plan):
         (dataset, group, variant, seed)
         for dataset in DATASETS
         for group, variants in (
-            (("overall", MAIN_VARIANTS), ("ablation", ABLATIONS))
-            if dataset == "mams" else (("overall", MAIN_VARIANTS),)
+            (*MAIN_VARIANTS, ("ablation", ABLATIONS))
+            if dataset == "mams" else MAIN_VARIANTS
         )
         for variant in variants
         for seed in SEEDS
