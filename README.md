@@ -104,7 +104,37 @@ early stopping. BF16 requires compatible CUDA; CPU tests use FP32. A final parti
 accumulation is weighted by its actual number of examples. Runtime estimates
 must use measurements from the actual campaign; no daily free quota is assumed.
 
-## Final evaluation: tune, freeze, train, test
+## Supplemental knowledge-record deletion evaluation
+
+The completed predictive paper scope covers IMDb, SST-5, SemEval-2014 Restaurant,
+and MAMS-ATSA. It contains 36 matched evaluations and nine MAMS ablations.
+The six-dataset, 72-run template below remains available as the broader reference.
+
+Run the supplemental analysis against a completed, read-only campaign. Use the
+original training package on `PYTHONPATH` so restoration verifies the unchanged
+training source and checkpoint fingerprints. This runner lives outside that
+package. Use separate output folders for the pilot and full phases.
+
+```bash
+PYTHONPATH=/path/to/original-training-source python knowledge_deletion.py \
+  --campaign /path/to/saved/nexus-campaign \
+  --output /path/to/private/pilot \
+  --phase pilot --revision <analysis-commit-sha>
+```
+
+The pilot takes 12 test examples per run. The full phase uses 150 and is invoked
+with `--phase full` and a fresh output folder. Both use MAMS and SemEval-2014,
+NEXUS and Static Fusion, and seeds 11, 29, and 47. Sampling hashes test IDs
+before scoring. The primary descriptive endpoint averages the signed reduction
+in the fixed winner–runner-up margin over deletion fractions 0.10, 0.25, 0.50,
+and 0.75. It compares top-ranked deletion with five matched random orders
+within each model. Reverse ordering and fixed-coefficient results remain in
+the curves. The cross-model contrast pairs the within-model effects by sample
+and seed. This post hoc diagnostic addresses fidelity to the knowledge branch.
+It does not establish human plausibility or token-level faithfulness.
+Keep all traces and predictions in private result storage.
+
+## Reference evaluation: tune, freeze, train, test
 
 The default protocol uses one backbone and matched comparisons on all six datasets.
 

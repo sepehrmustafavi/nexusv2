@@ -1,5 +1,11 @@
 # Mapping outputs to Chapter 4
 
+For the completed four-dataset paper scope, report the 45 approved tests and
+eight paired primary comparisons. The broader reference protocol below retains
+six datasets. The supplemental MAMS and SemEval-2014 checkpoint audit writes
+per-run deletion curves, provenance, and a descriptive `comparison.json` for
+Sections 4.6 and 4.9. See [the runner instructions](../README.md#supplemental-knowledge-record-deletion-evaluation).
+
 | Manuscript section | Artifact / procedure |
 |---|---|
 | 4.1 Hardware and Software Environment | environment.json, per-run protocol.json, 4.1_environment.csv |
